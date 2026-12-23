@@ -1,0 +1,45 @@
+@model LibrarySource
+@if (Model.Status is { } status)
+{
+    <div class="scan-info">
+        @if (status.State == ScanState.Unavailable)
+        {
+            <span>Проверьте подключение диска</span>
+        }
+        else if (status.State == ScanState.Failed)
+        {
+            <span>Не удалось завершить сканирование</span>
+        }
+        else if (status.State != ScanState.Pending)
+        {
+            <span>Папок @status.Folders</span><span>Видео @status.Videos</span><span>Blu-ray @status.Discs</span>
+            @if (status.Errors > 0)
+            {
+                <span class="missing">Не прочитано папок @status.Errors</span>
+            }
+            @if (status.Analysis is { } analysis)
+            {
+                @if (analysis.Busy)
+                {
+                    <span class="accent">Анализ видео @analysis.Completed из @analysis.Total</span>
+                }
+                @if (analysis.MissingTool)
+                {
+                    <span class="missing">Не удалось запустить ffprobe. Проверьте установку и перезапустите сервер.</span>
+                }
+                @if (analysis.Failed)
+                {
+                    <span class="missing">Анализ прерван. Повторите сканирование.</span>
+                }
+                @if (analysis.Errors > 0)
+                {
+                    <span class="missing">Ошибок анализа @analysis.Errors</span>
+                }
+            }
+        }
+        @if (status.CheckedUtc is { } date)
+        {
+            <time datetime="@date.ToString("O")" title="Последняя проверка">@date.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</time>
+        }
+    </div>
+}

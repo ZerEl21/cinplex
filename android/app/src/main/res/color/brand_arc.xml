@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Градиент mark.svg из панели. Направление (0.7, 1) в прямоугольнике
+     дуги пересчитано в координаты пути 40×40 для Android. -->
+<gradient xmlns:android="http://schemas.android.com/apk/res/android"
+    android:type="linear"
+    android:startX="3.2523" android:startY="3"
+    android:endX="27.7735" android:endY="34.6795"
+    android:startColor="#C5AFFF" android:endColor="#8354FF" />

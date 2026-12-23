@@ -1,0 +1,51 @@
+@using Cinplex.Server.Metadata
+@model ConnectionInfo
+@{
+    var tmdb = Model.Name == TmdbLookup.Source;
+    var pk = Model.Name == MovieLookup.PK;
+    var link = tmdb ? "https://www.themoviedb.org/settings/api" :
+        pk ? "https://t.me/poiskkinodev_bot" : "https://kinopoiskapiunofficial.tech/";
+    var secret = tmdb ? "токен" : "ключ";
+}
+<form method="post" class="key-form" id="@(tmdb ? "tmdb-token" : "access-" + Model.Name)" autocomplete="off">
+    <input type="hidden" name="provider" value="@Model.Name">
+    <div class="heading">
+        <label for="key-@Model.Name">@(tmdb ? "API Read Access Token" : "API-ключ")</label>
+        <a class="accent" href="@link" target="_blank" rel="noopener noreferrer">Получить @secret ↗</a>
+    </div>
+    <div class="controls">
+        <div class="path">
+            <input type="password" id="key-@Model.Name" name="key" required maxlength="@(tmdb ? 4096 : 512)"
+                   placeholder="@(Model.Saved ? "••••••••••••" : tmdb ? "Вставьте личный токен без Bearer" : "Вставьте личный ключ")"
+                   autocomplete="new-password" spellcheck="false">
+            @if (Model.Saved)
+            {
+                <button type="button" class="show-key" aria-controls="key-@Model.Name" aria-pressed="false" hidden>Показать</button>
+            }
+        </div>
+        @if (!tmdb || Model.Saved)
+        {
+            <button class="primary" name="action" value="save">Проверить и сохранить</button>
+        }
+    </div>
+</form>
+@if (Model.Saved)
+{
+    <p>Чтобы заменить @secret, вставьте новое значение в поле.</p>
+    <form method="post" class="actions">
+        <input type="hidden" name="provider" value="@Model.Name">
+        @if (Model.Enabled)
+        {
+            <button name="action" value="check">@(tmdb ? "Проверить API" : "Проверить подключение")</button>
+            <button name="action" value="disable">Отключить</button>
+        }
+        else
+        {
+            <button name="action" value="enable">Включить</button>
+        }
+        <details>
+            <summary>@(tmdb ? "Удалить токен и адрес API" : "Удалить ключ")</summary>
+            <button name="action" value="remove">Подтвердить удаление</button>
+        </details>
+    </form>
+}

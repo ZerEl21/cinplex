@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 190" fill="none">
+  <defs>
+    <linearGradient id="back" x2=".8" y2="1">
+      <stop stop-color="#b39bff"/><stop offset="1" stop-color="#4226b3"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".2" y1="0" x2=".6" y2="1">
+      <stop stop-color="#b29aff"/><stop offset=".45" stop-color="#8c63ff"/><stop offset="1" stop-color="#5136d1"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#ebdeff"/><stop offset="1" stop-color="#907aff" stop-opacity=".2"/>
+    </linearGradient>
+    <linearGradient id="film" x2="0" y2="1">
+      <stop stop-color="#7468bc"/><stop offset="1" stop-color="#191640"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#673bf1" stop-opacity=".34"/><stop offset="1" stop-color="#7547ff" stop-opacity="0"/>
+    </radialGradient>
+    <path id="star" d="M0 -8Q0 0 7 0Q0 0 0 8Q0 0 -7 0Q0 0 0 -8Z"/>
+  </defs>
+  <ellipse cx="153" cy="104" rx="146" ry="85" fill="url(#glow)"/>
+  <g stroke="#8262ed" stroke-opacity=".4">
+    <ellipse cx="152" cy="104" rx="139" ry="33" transform="rotate(-16 152 104)" stroke-dasharray="3 5"/>
+    <path d="M56 96Q-35 157 93 141M227 60Q307 46 259 87"/>
+  </g>
+  <g transform="rotate(-8 144 99)">
+    <path d="M84 136 73 59Q72 50 82 50H119Q124 50 127 54L135 64H210Q217 64 218 72L226 141H92Z" fill="url(#back)" stroke="#bfa8ff"/>
+    <rect x="94" y="71" width="113" height="66" rx="5" fill="#2f235f"/>
+    <g transform="rotate(19 169 79)">
+      <rect x="131" y="32" width="90" height="72" rx="7" fill="url(#film)" stroke="#aba2ef"/>
+      <path d="M139 41H216M139 92H216" stroke="#d7ccff" stroke-width="5" stroke-dasharray="7 6"/>
+      <rect x="139" y="49" width="74" height="35" rx="3" fill="#34265c"/>
+      <path d="m140 80 22-21 20 15 13-9 17 10v8h-72Z" fill="#8972da"/>
+      <circle cx="186" cy="58" r="4" fill="#e1cfff"/>
+    </g>
+    <path d="M83 135 91 86Q92 79 100 79H228Q235 79 234 87L225 140Q224 147 214 147H96Q81 147 83 135Z" fill="url(#front)" stroke="url(#edge)" stroke-width="1.5"/>
+    <path d="M149 99Q149 95 153 97L175 111Q178 113 174 116L151 128Q147 130 147 125Z" fill="#fff" fill-opacity=".96"/>
+  </g>
+  <g fill="#c0aaff">
+    <use href="#star" x="48" y="61"/>
+    <use href="#star" x="263" y="119"/>
+    <use href="#star" transform="translate(126 40) scale(.63)"/>
+    <circle cx="66" cy="147" r="2"/><circle cx="249" cy="51" r="3"/>
+  </g>
+</svg>

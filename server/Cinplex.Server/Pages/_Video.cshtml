@@ -1,0 +1,77 @@
+@using static Cinplex.Server.Pages.VideosModel
+@model LibraryEntry
+@{
+    var video = Model.Video!;
+    var tracks = Model.Tracks!;
+}
+<div class="disc-panel technical">
+    <dl class="properties">
+        <div><dt>Контейнер</dt><dd>@(video.Container ?? "—")</dd></div>
+        <div><dt>Размер кадра</dt><dd>@(video.Width is int w && video.Height is int h ? $"{w} × {h}" : "—")</dd></div>
+        <div><dt>Частота, FPS</dt><dd>@FrameRate(video.Fps)</dd></div>
+        <div><dt>Битрейт видео</dt><dd>@Rate(video.BitRate)</dd></div>
+        <div><dt>Общий битрейт</dt><dd>@Rate(video.TotalBitRate)</dd></div>
+    </dl>
+    @foreach (var audio in new[] { true, false })
+    {
+        var title = audio ? "Аудиодорожки" : "Субтитры";
+        var list = audio ? tracks.Audio : tracks.Subtitles;
+        <h2>@title <span>@list.Length</span></h2>
+        @if (list.Length > 0)
+        {
+            <div class="track-scroll" tabindex="0" aria-label="@title">
+                <table>
+                    <thead>
+                        <tr>
+                            <th title="Номер потока в файле">№</th><th>Язык</th><th>Название</th><th>Формат</th>
+                            @if (audio)
+                            {
+                                <th>Каналы</th><th>Битрейт</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var track in list)
+                        {
+                            <tr>
+                                <td>@(track.Index < 0 ? "—" : track.Index.ToString())</td>
+                                <td title="@track.Language">@Language(track.Language)</td>
+                                <td>
+                                    @(track.Title ?? "—")
+                                    @if (track.Default)
+                                    {
+                                        <span class="accent">По умолчанию</span>
+                                    }
+                                    @if (track.Forced)
+                                    {
+                                        <span class="accent">Принудительные</span>
+                                    }
+                                </td>
+                                <td>
+                                    @(track.Codec ?? "—")
+                                    @if (track.AtmosConfirmed)
+                                    {
+                                        <span class="badge">Atmos</span>
+                                    }
+                                </td>
+                                @if (audio)
+                                {
+                                    <td>
+                                        @(track.Channels?.ToString() ?? "—")
+                                        @if (track.Layout is { } layout && layout is not ("mono" or "stereo"))
+                                        {
+                                            <span title="@layout">(@layout.Split('(')[0])</span>
+                                        }
+                                    </td>
+                                    <td>@Rate(track.BitRate)</td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+    <p>Файл изменён @(new DateTime(Model.ModifiedUtc!.Value, DateTimeKind.Utc).ToLocalTime().ToString("dd.MM.yyyy HH:mm")).
+        Прочерк означает, что данных нет.</p>
+</div>

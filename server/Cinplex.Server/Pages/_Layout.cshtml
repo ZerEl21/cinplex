@@ -1,0 +1,64 @@
+@inject Cinplex.Server.Home.HomeNetwork Home
+@{
+    var status = PanelTvStatus.Read(Home);
+}
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>@ViewData["Title"] · Cinplex Server</title>
+    <link rel="icon" href="/mark.svg">
+    <link rel="stylesheet" href="/panel.css">
+    <script defer src="/panel.js"></script>
+</head>
+<body>
+    <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+        <symbol id="folder" viewBox="0 0 24 24"><path d="M3 8h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l3 4"/></symbol>
+        <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+        <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5m5 0a8 8 0 1 0-1.1 6"/></symbol>
+        <symbol id="remove" viewBox="0 0 24 24"><path d="M3.5 6h17M9 6V3.5h6V6M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+        <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+        <symbol id="film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 3v18M17 3v18M3 8h4m10 0h4M3 16h4m10 0h4M7 12h10"/></symbol>
+        <symbol id="series" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M7 3h10M10 10l5 3-5 3z"/></symbol>
+        <symbol id="disc-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 12A5.5 5.5 0 0 1 12 6.5M17.5 12a5.5 5.5 0 0 1-5.5 5.5"/></symbol>
+        <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    </svg>
+    <header>
+        <div class="wrap bar">
+            <div class="brand"><img src="/brand.svg" width="128" height="22" alt="Cinplex"><span>Server</span></div>
+            <nav class="tabs" aria-label="Разделы">
+                <a asp-page="/Index" aria-current="@(ViewContext.RouteData.Values["page"] as string == "/Index" ? "page" : null)">Папки</a>
+                <a asp-page="/Videos" aria-current="@(ViewContext.RouteData.Values["page"] as string == "/Videos" ? "page" : null)">Видео</a>
+                <a href="/movies" aria-current="@(ViewData["Category"] as string == "movies" ? "page" : null)">Фильмы</a>
+                <a href="/series" aria-current="@(ViewData["Category"] as string == "series" ? "page" : null)">Сериалы</a>
+                <a asp-page="/Settings" aria-current="@(ViewContext.RouteData.Values["page"] as string is "/Settings" or "/Devices" or "/Diagnostics" ? "page" : null)">Настройки</a>
+            </nav>
+            <a class="network" asp-page="/Devices" title="@status.Detail">
+                <span class="state @status.Style" aria-live="polite">@status.Label</span>
+                <svg aria-hidden="true"><use href="#next"/></svg>
+            </a>
+        </div>
+    </header>
+    <main class="wrap">
+        @if (ViewData.Model is LibraryPage library)
+        {
+            <form class="library-search" role="search" method="get" action="/search">
+                <div class="path">
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                    <input type="search" name="q" value="@library.SearchTerm" placeholder="Поиск по медиатеке"
+                           aria-label="Поиск по медиатеке" autocomplete="off" spellcheck="false" maxlength="512" required>
+                </div>
+                <button>Найти</button>
+                @if (library.SearchTerm != null && library is not SearchModel)
+                {
+                    <a class="accent" asp-page="/Search" asp-route-q="@library.SearchTerm"
+                       asp-fragment="@library.ResultAnchor">К результатам</a>
+                }
+            </form>
+        }
+        @RenderBody()
+        <footer><svg aria-hidden="true"><use href="#lock"/></svg>Панель доступна только на этом компьютере</footer>
+    </main>
+</body>
+</html>

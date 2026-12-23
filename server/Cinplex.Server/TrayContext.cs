@@ -1,0 +1,181 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using Cinplex.Server.Home;
+
+namespace Cinplex.Server;
+
+public delegate Task<string?> PickFolder(CancellationToken cancellationToken);
+
+internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
+{
+    internal ContextMenuStrip Menu { get; } = new();
+    private readonly NotifyIcon tray = new();
+    internal string StatusText => tray.Text;
+    private Form? pickerOwner;
+    private readonly System.Windows.Forms.Timer tvTimer = new() { Interval = 750 };
+
+    public TrayContext() : this(OpenPanel) { }
+
+    public void Show(string url)
+    {
+        // Создаём дескриптор в потоке трея до первого InvokeAsync из Razor Pages.
+        _ = Menu.Handle;
+        Menu.Items.Add("Открыть Cinplex", null, (_, _) => openPanel(url));
+        Menu.Items.Add(new ToolStripSeparator());
+        Menu.Items.Add("Выход", null, (_, _) => ExitThread());
+        tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
+        tray.Text = "Cinplex Server";
+        tray.ContextMenuStrip = Menu;
+        tray.Visible = true;
+        tray.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                openPanel(url);
+        };
+    }
+
+    internal void ShowTv(HomeNetwork home, string devices)
+    {
+        var link = new ToolStripMenuItem("Подключить ТВ");
+        Menu.Items.Insert(1, link);
+        TvStatus? shown = null;
+        var busy = false;
+        var offered = new HashSet<TvAction>();
+        link.Click += async (_, _) => await Handle(home.Status);
+        tray.BalloonTipClicked += async (_, _) => await Handle(home.Status);
+        tvTimer.Tick += async (_, _) =>
+        {
+            var status = home.Status;
+            if (busy || shown == status)
+                return;
+            shown = status;
+            tray.Text = "Cinplex Server\n" + status.Text;
+            link.Text = status.Action switch
+            {
+                TvAction.Firewall => "Разрешить подключение ТВ…",
+                TvAction.Private => "ТВ недоступен в общедоступной сети…",
+                TvAction.Choose => "Выбрать подключение для ТВ…",
+                _ => "Подключение и устройства ТВ"
+            };
+            if (status.Action == TvAction.None || !offered.Add(status.Action))
+                return;
+            if (status.Action == TvAction.Private)
+                tray.ShowBalloonTip(6000, "Cinplex Server", status.Text + " Нажмите для подробностей.", ToolTipIcon.Info);
+            else
+                await Handle(status);
+        };
+        tvTimer.Start();
+
+        async Task Handle(TvStatus status)
+        {
+            if (busy)
+                return;
+            busy = true;
+            try
+            {
+                string argument;
+                string prompt;
+                switch (status.Action)
+                {
+                    case TvAction.Firewall:
+                        prompt = "Чтобы телевизор находил сервер и открывал медиатеку, разрешите подключения к Cinplex " +
+                            "в брандмауэре Windows. Только из локальной подсети в частных сетях. Панель останется на компьютере.\n\n" +
+                            "Разрешить? Windows запросит права администратора для добавления правил.";
+                        argument = TvFirewall.Argument;
+                        break;
+                    case TvAction.Private when status.Network is { } network:
+                        prompt = $"Windows считает сеть «{network.Name}» общедоступной. В кафе или гостинице оставьте её такой.\n\n" +
+                            "Если это ваша сеть, можно сделать её частной. Это затронет и другие приложения Windows. " +
+                            "Запросить смену профиля?";
+                        argument = NetworkProfiles.PrivateArgument + network.Id;
+                        break;
+                    case TvAction.Pair:
+                        if (Ask("Сервер готов. Подключить телевизор сейчас?\n\n" +
+                            "Откроется приглашение на три минуты. Сравните четыре цифры на компьютере и ТВ."))
+                        {
+                            home.Access.Invite();
+                            openPanel(devices);
+                        }
+                        return;
+                    default:
+                        home.Recheck();
+                        openPanel(devices);
+                        return;
+                }
+                if (!Ask(prompt) || home.Status != status)
+                    return;
+                var accepted = await TvFirewall.RequestAsync(argument);
+                home.Recheck();
+                if (!accepted && !Menu.IsDisposed)
+                    tray.ShowBalloonTip(6000, "Cinplex Server",
+                        "Разрешение не получено. Повторить можно через значок Cinplex.", ToolTipIcon.Info);
+            }
+            finally { busy = false; }
+        }
+
+        static bool Ask(string text) => MessageBox.Show(text, "Cinplex Server",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    public Task<string?> PickFolderAsync(CancellationToken token) =>
+        Menu.InvokeAsync(() =>
+        {
+            if (pickerOwner is not null)
+            {
+                pickerOwner.Activate();
+                return null;
+            }
+
+            // У трея нет главного окна. Даём диалогу владельца на панели задач,
+            // чтобы его можно было найти, даже если браузер сохранил фокус.
+            using var owner = new Form
+            {
+                Text = "Cinplex Server",
+                Icon = tray.Icon,
+                FormBorderStyle = FormBorderStyle.None,
+                StartPosition = FormStartPosition.CenterScreen,
+                Size = new Size(1, 1),
+                Opacity = 0,
+                TopMost = true
+            };
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = "Выберите папку с видео",
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = false
+            };
+            pickerOwner = owner;
+            try
+            {
+                owner.Show();
+                return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.SelectedPath : null;
+            }
+            finally
+            {
+                pickerOwner = null;
+            }
+        }, token);
+
+    private static void OpenPanel(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Win32Exception)
+        {
+            MessageBox.Show($"Откройте адрес в браузере вручную.\n{url}", "Cinplex Server");
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            tvTimer.Dispose();
+            tray.Dispose();
+            Menu.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

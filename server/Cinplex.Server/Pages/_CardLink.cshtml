@@ -1,0 +1,8 @@
+@model (CardTarget Target, long Variant, long Entry, string? Query)
+<a class="card-link" id="card-@Model.Entry" asp-page="/Catalog" asp-route-category="@Model.Target.Category" asp-route-id="@Model.Target.TitleId"
+   asp-route-season="@Model.Target.Season" asp-route-variant="@Model.Variant" asp-route-episode="@Model.Target.EpisodeId"
+   asp-route-q="@Model.Query"
+   asp-fragment="@($"variant-{Model.Variant}-{Model.Target.EpisodeId ?? 0}")" title="@Model.Target.Name">
+    @(Model.Target.Category == "series" ? "Сериал" : "Фильм")
+    <svg aria-hidden="true"><use href="#next"/></svg>
+</a>

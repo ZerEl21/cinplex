@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="server/Cinplex.PlaybackCheck/Cinplex.PlaybackCheck.csproj" />
+  <Project Path="server/Cinplex.Server/Cinplex.Server.csproj" />
+  <Project Path="server/Cinplex.Server.Tests/Cinplex.Server.Tests.csproj" />
+</Solution>

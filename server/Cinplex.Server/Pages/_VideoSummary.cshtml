@@ -1,0 +1,33 @@
+@model Cinplex.Server.Probe.VideoInfo
+<div class="video-meta">
+    @if (Model.DurationMs is long ms)
+    {
+        <span>@VideosModel.Duration(ms)</span>
+    }
+    @if (Model.Quality is { } quality)
+    {
+        <span class="badge">@quality</span>
+    }
+    @if (Model.Codec is not null)
+    {
+        <span>@Model.Codec</span>
+    }
+    @if (Model.DolbyVision)
+    {
+        var profile = Model.DvProfile is int number ? $" P{number}" : "";
+        var layer = Model.DvProfile == 7 && Model.DvLayer is "FEL" or "MEL" ? $" {Model.DvLayer}" : "";
+        <span class="badge">Dolby Vision@(profile)@layer</span>
+    }
+    @if (Model.Hdr10Plus)
+    {
+        <span class="badge">HDR10+</span>
+    }
+    @if (Model.Hdr10)
+    {
+        <span class="badge">HDR10</span>
+    }
+    else if (Model.Pq && !Model.DolbyVision && !Model.Hdr10Plus)
+    {
+        <span class="badge">HDR (PQ)</span>
+    }
+</div>

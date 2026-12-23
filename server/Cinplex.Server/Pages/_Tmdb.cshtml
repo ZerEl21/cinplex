@@ -1,0 +1,109 @@
+@using Cinplex.Server.Metadata
+@model SettingsModel
+@{
+    var api = Model.Tmdb;
+    var active = api.Enabled && api.Problem == null;
+    var images = Model.TmdbImagesAddress;
+    var updated = Context.Request.Query["updated"];
+    var address = Model.TmdbApiAddress;
+    var addressForm = api.Saved ? "tmdb-api" : "tmdb-token";
+
+    void AddressLabel(string id, string title, string? url, bool saved)
+    {
+        <div class="heading">
+            <label for="@id">@title</label>
+            @if (url == null)
+            {
+                <span class="state missing">Не удалось прочитать адрес</span>
+            }
+            else if (saved)
+            {
+                <span class="state ready">Адрес сохранён</span>
+            }
+            else
+            {
+                <span class="state">Стандартный адрес</span>
+            }
+        </div>
+    }
+}
+<div class="connection tmdb">
+    <div class="heading">
+        <h2>TMDB</h2>
+        <span class="state @(active ? "ready" : api.Enabled ? "missing" : "")">
+            @(!api.Saved ? "Нет токена" : !api.Enabled ? "Отключено" :
+                !active ? "Приостановлено" : "Основной источник")
+        </span>
+    </div>
+    <p>Ищет фильмы, сериалы и изображения. Недостающие названия дополняют другие подключённые сервисы.</p>
+    @if (api.Enabled)
+    {
+        <p class="quota">Запросов Cinplex за период · @api.Requests · Новый период @api.Reset.ToLocalTime().ToString("dd.MM в HH:mm")</p>
+        @if (api.Problem is { } problem && Model.ErrorFor != api.Name)
+        {
+            <p class="missing">@SettingsModel.Message(problem)
+                @if (api.Resume is { } resume)
+                {
+                    <span>Следующая попытка @resume.ToLocalTime().ToString("dd.MM в HH:mm").</span>
+                }
+            </p>
+        }
+    }
+    @if (Model.ErrorFor == api.Name)
+    {
+        <p class="missing" role="alert">@Model.Error</p>
+    }
+    else if (updated == api.Name)
+    {
+        <p class="ready" role="status">Настройки TMDB сохранены.</p>
+    }
+    <details class="management" open="@(Model.ErrorFor is TmdbLookup.Source or "tmdb-api" or TmdbImages.Source
+        || updated == api.Name || updated == "tmdb-api" || updated == TmdbImages.Source)">
+        <summary>@(api.Saved ? "Проверить или изменить подключение" : "Подключить TMDB или настроить адреса")</summary>
+        <partial name="_ProviderKey" model="api" />
+        @{ AddressLabel("api-root", "Базовый URL API", address, api.Saved); }
+        <p>Укажите адрес до версии API. @(api.Saved ? "Для проверки используется сохранённый токен." : "При первом подключении токен и адрес сохраняются вместе.")</p>
+        <form method="post" id="tmdb-api" class="controls" autocomplete="off">
+            <input type="hidden" name="provider" value="@api.Name">
+            <div class="path">
+                <input type="url" id="api-root" form="@addressForm" name="address" maxlength="2048" value="@address" required
+                       dir="ltr" autocomplete="off" spellcheck="false">
+            </div>
+            <button class="@(!api.Saved ? "primary" : null)" form="@addressForm" name="action" value="saveApi">Проверить и сохранить</button>
+            @if (api.Custom)
+            {
+                <button name="action" value="defaultApi" formnovalidate>Вернуть стандартный API</button>
+            }
+        </form>
+        @if (Model.ErrorFor == "tmdb-api")
+        {
+            <p class="missing" role="alert">@Model.Error</p>
+        }
+        else if (updated == "tmdb-api")
+        {
+            <p class="ready" role="status">Адрес API проверен и сохранён.</p>
+        }
+        @{ AddressLabel("images-root", "Базовый URL изображений", images.Url, images.Saved); }
+        <p>Укажите адрес до t/p. Для проверки Cinplex загрузит один фон 4K без токена и не сохранит его на диске.</p>
+        <form method="post" class="controls" autocomplete="off">
+            <input type="hidden" name="provider" value="@TmdbImages.Source">
+            <div class="path">
+                <input type="url" id="images-root" name="address" maxlength="2048" value="@images.Url" required
+                       dir="ltr" autocomplete="off" spellcheck="false">
+            </div>
+            <button name="action" value="images">Проверить и сохранить</button>
+            @if (images.Url != TmdbRoutes.Images)
+            {
+                <button name="action" value="defaultImages" formnovalidate>Вернуть стандартный</button>
+            }
+        </form>
+        @if (Model.ErrorFor == TmdbImages.Source)
+        {
+            <p class="missing" role="alert">@Model.Error</p>
+        }
+        else if (updated == TmdbImages.Source)
+        {
+            <p class="ready" role="status">Оригинал 3840×2160 доступен. Адрес проверен.</p>
+        }
+    </details>
+</div>

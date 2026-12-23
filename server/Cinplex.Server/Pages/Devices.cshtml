@@ -1,0 +1,136 @@
+@page "/devices"
+@using Cinplex.Server.Home
+@model DevicesModel
+@{
+    ViewData["Title"] = "Домашняя сеть";
+    var address = Model.Home.Address;
+    var request = Model.Home.Access.Current;
+    var devices = Model.Home.Access.Devices;
+}
+<div class="page-heading" data-devices>
+    <a class="back accent" asp-page="/Settings"><svg aria-hidden="true"><use href="#next"/></svg>Настройки</a>
+    <h1>Домашняя сеть</h1>
+    @if (Model.Error != null)
+    {
+        <p class="missing" role="alert">@Model.Error</p>
+    }
+</div>
+@if (request != null)
+{
+    <section class="pair">
+        <div>
+            @if (request.Code is { } code)
+            {
+                <h2>Сверьте код на ТВ</h2>
+                <div class="code">@code</div>
+            }
+            else
+            {
+                <h2 data-waiting-for-tv>Ожидаем запрос с ТВ</h2>
+            }
+            <small>Приглашение действует до @request.Expires.ToLocalTime().ToString("HH:mm:ss")</small>
+        </div>
+        <form method="post" autocomplete="off">
+            <input type="hidden" name="invitation" value="@request.Id">
+            @if (request.Code != null)
+            {
+                <p>Если цифры отличаются или вы не начинали подключение, отмените запрос.</p>
+                <label for="tv-name">Имя устройства</label>
+                <div class="path"><input id="tv-name" name="name" value="Android TV" required maxlength="48"></div>
+            }
+            else
+            {
+                <p>Выберите этот сервер на ТВ или введите адрес вручную.</p>
+            }
+            <div class="actions">
+                @if (request.Code != null)
+                {
+                    <button class="primary" name="action" value="approve">Код совпадает, разрешить</button>
+                }
+                <button name="action" value="cancel" formnovalidate>Отменить</button>
+            </div>
+        </form>
+    </section>
+}
+<section class="settings">
+    <div class="connection">
+        <div class="heading">
+            <h2>Доступ с ТВ</h2>
+            <span class="state @(address != null ? "ready" : "")">@(address != null ? "HTTPS включён" : Model.Home.Enabled ? "Ожидание" : "Отключено")</span>
+        </div>
+        <p>ТВ получает доступ ко всем включённым папкам. Управление остаётся на этом компьютере.</p>
+        @if (!Model.Home.Enabled)
+        {
+            <p>Автоматическое подключение отключено. Привязанные устройства сохраняются.</p>
+            <form method="post" class="actions">
+                <button class="primary" name="action" value="enable">Подключать ТВ в частных сетях</button>
+            </form>
+        }
+        else
+        {
+            @if (Model.Home.Choices.Length > 1)
+            {
+                <p>Выберите подключение к той же сети, что и телевизор.</p>
+                @foreach (var choice in Model.Home.Choices)
+                {
+                    <form method="post" class="actions">
+                        <input type="hidden" name="adapter" value="@choice.Binding.Adapter">
+                        <input type="hidden" name="profile" value="@choice.Binding.Profile">
+                        <input type="hidden" name="address" value="@choice.Binding.Host">
+                        <button name="action" value="choose">@choice.NetworkName · @choice.AdapterName (@choice.Binding.Host)</button>
+                    </form>
+                }
+            }
+            @if (address == null)
+            {
+                <p data-waiting-for-tv>@Model.Home.Status.Text</p>
+                @if (Model.Home.Status.Action is TvAction.Firewall or TvAction.Private)
+                {
+                    <p>Нажмите правой кнопкой на значок Cinplex у часов, чтобы посмотреть доступные действия.</p>
+                }
+            }
+            else if (request == null)
+            {
+                <form method="post" class="actions">
+                    <button class="primary" name="action" value="invite">Добавить устройство</button>
+                </form>
+            }
+            <details class="management" open="@(request is { Code: null } || address != null && Model.Home.DiscoveryName == null)">
+                <summary>Адрес сервера и управление доступом</summary>
+                @if (address != null)
+                {
+                    @if (address.Port != HomeBinding.HomePort)
+                    {
+                        <p>Порт @HomeBinding.HomePort недоступен. Сервер выбрал порт @address.Port. Если ТВ не находит сервер, введите адрес вместе с портом.</p>
+                    }
+                    @if (Model.Home.DiscoveryName is { } name)
+                    {
+                        <p>На ТВ выберите <strong>@name</strong>. Если сервер не найден, введите адрес <strong>@address.Authority</strong>.</p>
+                    }
+                    else
+                    {
+                        <p>Автопоиск недоступен. Введите на ТВ адрес <strong>@address.Authority</strong>.</p>
+                    }
+                }
+                <form method="post" class="actions">
+                    <button name="action" value="disable">Отключить доступ с ТВ до повторного включения</button>
+                </form>
+            </details>
+        }
+    </div>
+    <div class="connection">
+        <h2>Привязанные устройства · @devices.Length</h2>
+        @foreach (var device in devices)
+        {
+            <form method="post" class="actions">
+                <input type="hidden" name="device" value="@device.Id">
+                <strong>@device.Name</strong>
+                <span>Добавлено @device.Approved.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</span>
+                <details>
+                    <summary>Отозвать доступ</summary>
+                    <button name="action" value="revoke">Прервать передачу и отозвать</button>
+                </details>
+            </form>
+        }
+    </div>
+</section>

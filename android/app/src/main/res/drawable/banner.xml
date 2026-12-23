@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="90dp"
+    android:viewportWidth="160" android:viewportHeight="90">
+    <path android:fillColor="#100F1B" android:pathData="M0,0h160v90H0z" />
+    <group android:translateX="16.674" android:translateY="34.25"
+        android:scaleX="0.5375" android:scaleY="0.5375">
+        <path android:strokeColor="@color/brand_arc" android:strokeWidth="5.5" android:strokeLineCap="round"
+            android:pathData="@string/brand_arc" />
+    </group>
+    <path android:fillColor="@color/brand_play" android:pathData="@string/brand_triangle" />
+    <path android:fillColor="#FFFFFF" android:pathData="@string/brand_letters" />
+</vector>

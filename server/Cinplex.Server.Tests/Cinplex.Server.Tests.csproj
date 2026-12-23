@@ -1,0 +1,13 @@
+<Project Sdk="MSTest.Sdk/4.5.3">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <TestingExtensionsProfile>None</TestingExtensionsProfile>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Cinplex.Server/Cinplex.Server.csproj" />
+  </ItemGroup>
+</Project>

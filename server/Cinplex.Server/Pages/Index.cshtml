@@ -1,0 +1,95 @@
+@page
+@model IndexModel
+@{
+    ViewData["Title"] = "Папки с видео";
+}
+<div class="intro hero archive">
+    <div>
+        <h1>Папки с видео</h1>
+        <p>Фильмы, сериалы и другие видео можно хранить вместе.</p>
+    </div>
+</div>
+<section>
+    <form method="post" class="add" asp-page-handler="Add">
+        <button hidden type="submit" aria-label="Добавить"></button>
+        <label asp-for="FolderPath">Путь к папке</label>
+        <div class="controls">
+            <div class="path">
+                <svg aria-hidden="true"><use href="#folder"/></svg>
+                <input asp-for="FolderPath" autocomplete="off" spellcheck="false" placeholder="Например, D:\Видео" aria-describedby="error">
+                <button asp-page-handler="Browse" type="submit" class="browse">Обзор…</button>
+            </div>
+            <button class="primary" type="submit">
+                <svg aria-hidden="true"><use href="#plus"/></svg>Добавить
+            </button>
+        </div>
+        <div id="error" role="alert">@Model.Error</div>
+    </form>
+    <div class="list" data-library data-revision="@Model.Revision">
+        <div class="heading">
+            <h2>Список папок <span>@Model.Sources.Count</span></h2>
+            @if (Model.Sources.Any(source => source.Folder.Enabled))
+            {
+                <form method="post" asp-page-handler="Scan">
+                    <button class="scan"><svg aria-hidden="true"><use href="#refresh"/></svg>Сканировать@(Model.Sources.Count > 1 ? " все" : "")</button>
+                </form>
+            }
+        </div>
+        @if (Model.Sources.Count == 0)
+        {
+            <div class="empty">
+                <svg aria-hidden="true"><use href="#folder"/></svg>
+                <strong>Папок пока нет</strong>
+                <span>Вставьте путь или выберите папку через «Обзор».</span>
+            </div>
+        }
+        @foreach (var source in Model.Sources)
+        {
+            var folder = source.Folder;
+            var toggle = folder.Enabled ? "Отключить" : "Включить";
+            <div class="row">
+                <div class="source">
+                    <svg aria-hidden="true"><use href="#folder"/></svg>
+                    <div>
+                        @if (folder.Enabled)
+                        {
+                            <a class="source-name" asp-page="/Videos" asp-route-source="@folder.Id">@source.Name</a>
+                        }
+                        else
+                        {
+                            <strong>@source.Name</strong>
+                        }
+                        <div class="location">@folder.Path</div>
+                        <partial name="_ScanInfo" model="source" />
+                    </div>
+                </div>
+                <partial name="_State" model="source" />
+                <form method="post" asp-page-handler="SetEnabled" asp-route-id="@folder.Id">
+                    <button name="enabled" value="@(!folder.Enabled ? "true" : "false")" aria-label="@toggle @folder.Path">@toggle</button>
+                </form>
+                <form method="post" class="remove" asp-page-handler="Remove" asp-route-id="@folder.Id" data-path="@folder.Path">
+                    <button aria-label="Убрать @folder.Path из списка" title="Убрать из списка">
+                        <svg aria-hidden="true"><use href="#remove"/></svg>
+                    </button>
+                </form>
+            </div>
+        }
+    </div>
+    <details class="interval" open="@(Model.IntervalError != null)">
+        <summary>Контрольное сканирование · интервал @Model.IntervalHours ч</summary>
+        <form method="post" asp-page-handler="Interval">
+            <div>
+                <label for="hours">Интервал в часах</label>
+                <p>Изменения отслеживаются автоматически. На случай пропусков сервер периодически проверяет все подключённые папки.</p>
+                <div class="missing" role="alert">@Model.IntervalError</div>
+            </div>
+            <div class="controls">
+                <div class="path">
+                    <input id="hours" name="hours" type="number" min="1" max="168" required value="@Model.IntervalHours">
+                    <span>ч</span>
+                </div>
+                <button type="submit">Сохранить</button>
+            </div>
+        </form>
+    </details>
+</section>

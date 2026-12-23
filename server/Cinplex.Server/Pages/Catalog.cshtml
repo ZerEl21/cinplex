@@ -1,0 +1,319 @@
+@page "/{category:regex(^(movies|series)$)}/{id:long?}"
+@using static Cinplex.Server.Pages.CatalogModel
+@model CatalogModel
+@{
+    var card = Model.Card;
+    var heading = card?.Title.Name ?? Model.Section;
+    ViewData["Title"] = heading;
+    ViewData["Category"] = Model.Category;
+}
+<div data-library data-revision="@Model.Revision" data-busy="@(Model.Busy ? "true" : "false")" data-index="/@Model.Category">
+    <div class="intro @(card != null ? "movie-intro" : "hero archive") @(card?.Title.Backdrop != null ? "illustrated" : "")">
+        @if (card?.Title.Backdrop is { } backdrop)
+        {
+            <span class="backdrop"><img src="@backdrop" alt="" decoding="async"></span>
+        }
+        <div>
+            @if (card is not null)
+            {
+                <nav class="crumbs" aria-label="Вернуться к списку">
+                    <a href="/@Model.Category#title-@card.Title.Id">
+                        <svg aria-hidden="true"><use href="#next"/></svg>
+                        @Model.Section
+                    </a>
+                </nav>
+            }
+            @if (card?.Title.Logo is { } logo)
+            {
+                <img class="title-logo" src="@logo" alt="" decoding="async">
+                <h1 class="with-logo">@heading</h1>
+            }
+            else
+            {
+                <h1>@heading</h1>
+            }
+            @if (card is null)
+            {
+                <p>@(Model.Series ? "Сезоны и серии из всех подключённых папок. Выберите сериал, чтобы открыть список эпизодов." :
+                    "Фильмы из всех подключённых папок. В карточке можно сравнить издания и характеристики файлов.")</p>
+            }
+            else if (card.Title.Alternate != null || card.Title.Year.HasValue)
+            {
+                <p class="card-meta">
+                    @if (card.Title.Alternate is { } alternate)
+                    {
+                        <span>@alternate</span>
+                    }
+                    @if (card.Title.Year is int year)
+                    {
+                        <span>@year</span>
+                    }
+                </p>
+            }
+            @if (card != null)
+            {
+                <div class="card-sources">
+                    @if (card.Title.Credits is { } credits)
+                    {
+                        var providers = new[] { credits.Name, credits.Original }.OfType<string>().Distinct();
+                        <span>Название · @string.Join(", ", providers.Select(Provider))</span>
+                    }
+                    @foreach (var (label, image) in new[] { ("Постер", card.Title.CoverImage),
+                        ("Фон", card.Title.BackgroundImage), ("Логотип", card.Title.LogoImage) })
+                    {
+                        @if (image != null)
+                        {
+                            <a class="accent" href="@image.Url" target="_blank" rel="noopener"
+                               title="@Provider(image.Provider) · @image.Width × @image.Height">@label</a>
+                        }
+                    }
+                </div>
+            }
+        </div>
+        @if (card != null)
+        {
+            <partial name="_Poster" model="card.Title.PosterUrl" />
+        }
+    </div>
+    <section class="library catalog">
+        @if (card is null)
+        {
+            <div class="heading">
+                <h2>В каталоге <span>@Model.Titles.Count</span></h2>
+                @if (Model.Busy)
+                {
+                    <span class="state running">Обновляем библиотеку</span>
+                }
+            </div>
+            @if (Model.Titles.Count == 0)
+            {
+                <div class="empty">
+                    <svg aria-hidden="true"><use href="#film"/></svg>
+                    <strong>@(Model.Series ? "Пока нет распознанных сериалов" : "Пока нет распознанных фильмов")</strong>
+                    <a class="accent" asp-page="/Videos">Все файлы в разделе «Видео»</a>
+                </div>
+            }
+            else if (!Model.Series)
+            {
+                <div class="movies">
+                    @foreach (var title in Model.Titles)
+                    {
+                        <a class="movie" id="title-@title.Id" href="/movies/@title.Id">
+                            <partial name="_Poster" model="title.PosterUrl" />
+                            <strong>@title.Name</strong>
+                            @if (title.Alternate != null)
+                            {
+                                <span class="alternate">@title.Alternate</span>
+                            }
+                            <span class="movie-info">
+                                @if (title.Year.HasValue)
+                                {
+                                    <span>@title.Year</span>
+                                }
+                                @if (title.Variants > 1)
+                                {
+                                    <span class="badge">@Count(title.Variants, "вариант", "варианта", "вариантов")</span>
+                                }
+                            </span>
+                        </a>
+                    }
+                </div>
+            }
+            else
+            {
+                foreach (var title in Model.Titles)
+                {
+                    <a class="entry" id="title-@title.Id" href="/@Model.Category/@title.Id">
+                        <div class="source">
+                            @if (title.NetworkPoster is { } cover)
+                            {
+                                <img class="small-poster" src="@cover" alt="" loading="lazy">
+                            }
+                            else
+                            {
+                                <svg aria-hidden="true"><use href="#series"/></svg>
+                            }
+                            <div>
+                                <strong>@title.Name</strong>
+                                @if (title.Year.HasValue)
+                                {
+                                    <span class="year">@title.Year</span>
+                                }
+                                @if (title.Alternate is not null)
+                                {
+                                    <div class="location">@title.Alternate</div>
+                                }
+                            </div>
+                        </div>
+                        <span class="counts">@(title.Seasons == 0 ? "Спецвыпуски" : Count(title.Seasons, "сезон", "сезона", "сезонов")) · @Count(title.Episodes, "серия", "серии", "серий")</span>
+                        <svg aria-hidden="true"><use href="#next"/></svg>
+                    </a>
+                }
+            }
+        }
+        else
+        {
+            @if (Model.Series)
+            {
+                <nav class="seasons" aria-label="Сезоны" id="seasons">
+                    @foreach (var season in Model.Seasons)
+                    {
+                        <a asp-page="/Catalog" asp-route-category="series" asp-route-id="@card.Title.Id"
+                           asp-route-season="@season" asp-route-q="@Model.SearchTerm" asp-fragment="seasons"
+                           aria-current="@(season == Model.Season ? "page" : null)">
+                            @if (card.Seasons.GetValueOrDefault(season)?.Poster is { } poster)
+                            {
+                                <img class="small-poster" src="@poster" alt="" loading="lazy">
+                            }
+                            @(season == 0 ? "Спецвыпуски" : $"Сезон {season}")
+                            @if (card.Seasons.GetValueOrDefault(season)?.StartYear is int startYear)
+                            {
+                                <text> · @startYear</text>
+                            }
+                        </a>
+                    }
+                </nav>
+                @if (Model.Season is int number && card.Seasons.TryGetValue(number, out var text))
+                {
+                    @if (text.Name != null && text.Name != $"Сезон {number}" && text.Name != "Спецвыпуски")
+                    {
+                        <h2 class="group-heading">@text.Name</h2>
+                    }
+                }
+            }
+            else
+            {
+                <div class="heading"><h2>Варианты просмотра <span>@card.Title.Variants</span></h2></div>
+            }
+            @foreach (var block in card.Sources.Where(s => s.Extra || s.Season == Model.Season)
+                .OrderBy(s => s.Extra).ThenBy(s => s.Episode).GroupBy(s => (s.Extra, Episode: Model.Block(s))))
+            {
+                var item = block.First(s => s.EpisodeId == block.Key.Episode);
+                var combined = block.Any(s => s.EpisodeId != item.EpisodeId);
+                var variants = block.GroupBy(s => s.Variant).ToArray();
+                var compact = !item.Extra && item.Episode.HasValue && variants.Length == 1;
+                if (item.Extra)
+                {
+                    <h2 class="group-heading">Дополнения <span>@variants.Length</span></h2>
+                }
+                else if (item.Episode.HasValue)
+                {
+                    var headingId = block.Any(s => s.EpisodeId == Model.Episode) ? Model.Episode : item.EpisodeId;
+                    <h2 class="@(compact ? "group-heading episode-heading" : "group-heading")" id="episode-@headingId">
+                        @if (item.Still is { } still)
+                        {
+                            <a class="still-link" href="@still" target="_blank" rel="noopener" aria-label="Открыть кадр">
+                                <img class="episode-still" src="@still" alt="" loading="lazy">
+                            </a>
+                        }
+                        @if (combined)
+                        {
+                            @foreach (var id in block.Select(s => s.EpisodeId).Distinct().Where(id => id != headingId))
+                            {
+                                <span id="episode-@id"></span>
+                            }
+                            <text>Серии @Model.SharedEpisodes[item.Variant]</text>
+                        }
+                        else
+                        {
+                            <text>Серия @item.Episode@(item.EpisodeName is null ? "" : $" · {item.EpisodeName}")</text>
+                        }
+                        @if (variants.Length > 1)
+                        {
+                            <span>@Count(variants.Length, "вариант", "варианта", "вариантов")</span>
+                        }
+                    </h2>
+                }
+                @foreach (var variant in variants)
+                {
+                    var source = variant.First(s => s.EpisodeId == item.EpisodeId);
+                    var entry = source.Entry;
+                    var expanded = source.Variant == Model.Selected && variant.Any(s => s.EpisodeId == Model.Episode);
+                    var anchorId = expanded ? Model.Episode : source.EpisodeId;
+                    @foreach (var id in variant.Select(s => s.EpisodeId).Distinct().Where(id => id != anchorId))
+                    {
+                        <span id="variant-@source.Variant-@id"></span>
+                    }
+                    var anchor = $"variant-{source.Variant}-{anchorId ?? 0}";
+                    var status = Model.Status.GetValueOrDefault(source.SourceId);
+                    <a class="@(compact ? "entry video episode-file" : "entry video")" id="@anchor" data-variant-id="@source.Variant"
+                       asp-page="/Catalog" asp-route-category="@Model.Category" asp-route-id="@card.Title.Id"
+                       asp-route-season="@Model.Season" asp-route-variant="@(expanded ? null : source.Variant)"
+                       asp-route-episode="@(expanded ? null : source.EpisodeId)" asp-route-q="@Model.SearchTerm" asp-fragment="@anchor"
+                       aria-expanded="@(expanded ? "true" : "false")">
+                        <div class="source">
+                            @if (!compact)
+                            {
+                                <svg aria-hidden="true"><use href="@(entry.IsDirectory ? "#disc-icon" : "#film")"/></svg>
+                            }
+                            <div>
+                                <strong>@(source.Edition ?? (entry.RelativePath.Length == 0 ? source.Root : entry.Name))</strong>
+                                <partial name="_Progress" model="entry" />
+                                @if (source.DiscNumber.HasValue)
+                                {
+                                    <span class="badge">Диск @source.DiscNumber</span>
+                                }
+                                @if (!compact || source.Edition != null)
+                                {
+                                    <div class="location">@(source.Edition != null ? source.Location : System.IO.Path.GetDirectoryName(source.Location))</div>
+                                }
+                                @if (entry.Video != null)
+                                {
+                                    <partial name="_VideoSummary" model="entry.Video" />
+                                    @if (entry.Issue == Cinplex.Server.Probe.ProbeIssue.Waiting)
+                                    {
+                                        <div class="location">Предварительные данные · идёт запись</div>
+                                    }
+                                }
+                                else if (source.Playlist is { } playlist)
+                                {
+                                    <div class="video-meta">
+                                        <span class="badge">Blu-ray</span>
+                                        <span>@(playlist).mpls</span>
+                                        <span>@VideosModel.Timestamp(source.Duration!.Value)</span>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="location">@VideosModel.AnalysisMessage(entry.Issue, status)</div>
+                                }
+                                @if (!combined && Model.SharedEpisodes.TryGetValue(source.Variant, out var shared))
+                                {
+                                    <div class="accent">Общий файл · серии @shared</div>
+                                }
+                                @if (status?.State is ScanState.Unavailable or ScanState.Failed or ScanState.Partial)
+                                {
+                                    <div class="missing">@(status.State == ScanState.Unavailable ? "Источник недоступен" : "Источник проверен не полностью")</div>
+                                }
+                            </div>
+                        </div>
+                        @if (entry.Size.HasValue)
+                        {
+                            <span class="size">@VideosModel.FileSize(entry.Size.Value)</span>
+                        }
+                        <svg aria-hidden="true"><use href="#next"/></svg>
+                    </a>
+                    @if (expanded)
+                    {
+                        @foreach (var path in variant.DistinctBy(s => s.Entry.Id))
+                        {
+                            <a class="tree-link accent" id="source-@path.Entry.Id" asp-page="/Videos" asp-route-source="@path.SourceId"
+                               asp-route-directory="@(path.Entry.IsDirectory ? path.Entry.Id : path.Directory)"
+                               asp-route-episode="@Model.Episode" asp-route-q="@Model.SearchTerm"
+                               asp-route-video="@(path.Entry.IsDirectory ? null : path.Entry.Id)"
+                               asp-fragment="@(path.Entry.IsDirectory ? "disc" : $"video-{path.Entry.Id}")">
+                                <svg aria-hidden="true"><use href="#folder"/></svg>
+                                <span>В «Видео» · @path.Location</span>
+                                <svg aria-hidden="true"><use href="#next"/></svg>
+                            </a>
+                        }
+                        @if (entry.Tracks is not null)
+                        {
+                            <partial name="_Video" model="entry" />
+                        }
+                    }
+                }
+            }
+        }
+    </section>
+</div>

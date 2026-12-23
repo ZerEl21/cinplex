@@ -1,0 +1,5 @@
+@model LibraryEntry
+@if (Model.Progress is { } progress)
+{
+    <span class="badge">@(progress.Watched ? "Просмотрено" : $"Позиция {VideosModel.Duration(progress.PositionMs / 1000 * 1000)}")</span>
+}

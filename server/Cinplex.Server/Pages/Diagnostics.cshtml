@@ -1,0 +1,58 @@
+@page "/diagnostics"
+@model DiagnosticsModel
+@{
+    ViewData["Title"] = "Диагностика";
+    var local = Model.Book.Local;
+    var active = local.Recording;
+}
+<div class="intro hero lens">
+    <div>
+        <a class="back accent" asp-page="/Settings"><svg aria-hidden="true"><use href="#next"/></svg>Настройки</a>
+        <h1>Диагностика</h1>
+        <p>Для отчёта с обеих сторон откройте «Настройки → Диагностика» на ТВ и отправьте отчёт на компьютер.</p>
+    </div>
+</div>
+@if (Model.Error != null)
+{
+    <p class="missing" role="alert">@Model.Error</p>
+}
+<section class="settings">
+    <form method="post" class="connection">
+        <div class="heading">
+            <h2>Запись на компьютере</h2>
+            <span class="state @(active ? "ready" : "off")">@(active ? "Идёт запись" : "Запись выключена")</span>
+        </div>
+        <p>Если ТВ не подключается, начните запись здесь и повторите подключение.
+            Запись остановится через 30 минут. В этот отчёт попадут только события сервера.</p>
+        <div class="heading">
+            @if (active)
+            {
+                <button name="action" value="stop">Остановить запись</button>
+            }
+            else if (local.Exists)
+            {
+                <button name="action" value="save">Создать ZIP из записи</button>
+                <button name="action" value="discard">Удалить запись</button>
+            }
+            else
+            {
+                <button name="action" value="start">Начать запись</button>
+            }
+            <button name="action" value="recent">Сохранить последние 5 минут</button>
+        </div>
+    </form>
+</section>
+<section class="settings">
+    <form method="post" class="connection">
+        <div class="heading">
+            <h2>Отчёты с ТВ и компьютера</h2>
+            <button name="action" value="open">Открыть папку с отчётами</button>
+        </div>
+        <p>Хранятся до 10 архивов за последние 7 дней. Проверьте содержимое ZIP перед передачей.</p>
+        <a asp-page="/Diagnostics">Обновить список</a>
+        @foreach (var file in Model.Book.Archive.List())
+        {
+            <p class="@(Request.Query["saved"] == file.Name ? "ready" : "")">@file.Name · @((file.Length + 1023) / 1024) КиБ</p>
+        }
+    </form>
+</section>

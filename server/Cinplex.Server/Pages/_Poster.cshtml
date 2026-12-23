@@ -1,0 +1,8 @@
+@model string
+<span class="poster" aria-hidden="true">
+    <svg><use href="#film"/></svg>
+    @if (Model.Length != 0)
+    {
+        <img src="@Model" alt="" width="400" height="600" loading="lazy" decoding="async">
+    }
+</span>

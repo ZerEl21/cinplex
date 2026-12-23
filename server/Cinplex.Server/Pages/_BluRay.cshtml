@@ -1,0 +1,162 @@
+@using Cinplex.Server.BluRay
+@using static Cinplex.Server.Pages.VideosModel
+@model VideosModel
+@{
+    var disc = Model.Tree!.Disc;
+    var source = Model.Current!.Folder.Id;
+    var directory = Model.Tree.Trail[^1].Id;
+    var main = disc?.Main;
+    var manual = disc?.ManualNumber;
+    var current = Model.Preview ?? main;
+    var playlists = disc?.Analysis.Playlists ?? [];
+    var message = manual is not null && main is null
+        ? $"Сохранённый плейлист {manual}.mpls изменился или недоступен. Выберите другой или верните автовыбор."
+        : disc?.Analysis.Reason switch
+        {
+            SelectionReason.Empty => "В BDMV/PLAYLIST нет плейлистов MPLS.",
+            SelectionReason.Unavailable => "Не удалось прочитать структуру диска.",
+            SelectionReason.Incomplete => "Часть данных недоступна. Проверьте плейлисты и файлы клипов.",
+            SelectionReason.Short => "Все доступные плейлисты короче 30 минут. Выберите фильм вручную.",
+            SelectionReason.Ambiguous => "Найдено несколько возможных версий. Сравните фрагменты и выберите фильм.",
+            SelectionReason.Repeated => "В длинном плейлисте повторяются участки клипов. Проверьте порядок фрагментов.",
+            SelectionReason.MultiAngle => "На диске несколько ракурсов. Проверьте первый ракурс перед выбором.",
+            SelectionReason.Limit => "Слишком много плейлистов, фрагментов или меток. Показана часть диска.",
+            null => "Нет результатов анализа. Проверьте доступность папки и запустите сканирование.",
+            _ => null
+        };
+}
+<div class="disc-panel" id="disc" data-variant-id="@Model.Tree.Trail[^1].VariantId">
+    <div class="disc-line">
+        <div class="disc-info">
+            <svg aria-hidden="true"><use href="#disc-icon"/></svg>
+            <strong>Основной плейлист@(main is null ? " не выбран" : "")</strong>
+            @if (main is not null)
+            {
+                <a class="source-name" asp-page="/Videos" asp-route-source="@source" asp-route-directory="@directory"
+                   asp-fragment="disc">@(main.Number).mpls</a>
+                <span class="badge">@(manual is null ? "Автоматически" : "Выбран вручную")</span>
+                <partial name="_Progress" model="Model.Tree.Trail[^1]" />
+                @if (Model.Tree.Trail[^1].VariantId is long variant && Model.Tree.Cards.TryGetValue(variant, out var target))
+                {
+                    <partial name="_CardLink" model="(target, variant, directory, Model.SearchTerm)" />
+                }
+            }
+        </div>
+        @if (manual is not null)
+        {
+            <form method="post" asp-page-handler="Automatic" asp-route-source="@source" asp-route-directory="@directory">
+                <button>Вернуть автовыбор</button>
+            </form>
+        }
+    </div>
+    @if (Model.SelectionChanged)
+    {
+        <p class="missing" role="alert">Выбор не сохранён. Проверьте обновлённый список плейлистов.</p>
+    }
+    @if (main is null || disc?.Analysis.Reason == SelectionReason.Limit)
+    {
+        <p>@message</p>
+    }
+    @if (current is not null)
+    {
+        <div class="disc-line timeline">
+            <div class="scan-info">
+                @if (current != main)
+                {
+                    <strong>@(current.Number).mpls</strong>
+                }
+                @if (current.Items.Length > 0)
+                {
+                    <strong>@Timestamp(current.Duration)</strong>
+                    <span>Фрагментов @current.Items.Length</span>
+                    <span title="@(current.Chapters == current.ChapterMarks.Length ? null :
+                        $"В MPLS меток {current.ChapterMarks.Length}. Последняя находится в пределах пяти секунд от конца фильма.")">Глав @current.Chapters</span>
+                }
+                @if (current.MultiAngle)
+                {
+                    <span class="missing">Только первый ракурс</span>
+                }
+            </div>
+            @if (current.Issue is not null)
+            {
+                <span class="missing">@IssueText(current.Issue)</span>
+            }
+            else if (current != main || manual is null)
+            {
+                <form method="post" asp-page-handler="Choose" asp-route-source="@source" asp-route-directory="@directory">
+                    <input type="hidden" name="number" value="@current.Number">
+                    <input type="hidden" name="key" value="@current.TimelineKey()">
+                    <button>@(current == main ? "Закрепить выбор" : "Сделать основным")</button>
+                </form>
+            }
+        </div>
+        @if (current.Items.Length > 0)
+        {
+            long start = 0;
+            <div class="disc-scroll" tabindex="0" aria-label="Последовательность фрагментов">
+                <table>
+                    <thead>
+                        <tr><th>В фильме</th><th>Клип</th><th>Вход (IN)</th><th>Выход (OUT)</th><th>Длительность</th><th>По CLPI</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in current.Items)
+                        {
+                            var extent = item.Extent switch
+                            {
+                                ClipExtent.Whole => "Весь клип",
+                                ClipExtent.Part => "Фрагмент",
+                                ClipExtent.Missing => "Нет файла",
+                                ClipExtent.Outside => "Вне границ",
+                                _ => "Нет данных"
+                            };
+                            <tr>
+                                <td title="@start / 45000">@Timestamp(start)</td>
+                                <td title="STC @item.Stc · Условие соединения @item.Connection">@(item.Clip).m2ts</td>
+                                <td title="@item.In / 45000">@Timestamp(item.In)</td>
+                                <td title="@item.Out / 45000">@Timestamp(item.Out)</td>
+                                <td>@Timestamp(item.Duration)</td>
+                                <td class="@(item.Extent is ClipExtent.Missing or ClipExtent.Outside ? "missing" : "")">@extent</td>
+                            </tr>
+                            start += item.Duration;
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+    @if (playlists.Length > 1 || (main is null && playlists.Length > 0))
+    {
+        var seen = new Dictionary<string, string>();
+        <details open="@(main is null || current != main)">
+            <summary>Плейлисты диска · @playlists.Length</summary>
+            <div class="playlist-list">
+                @foreach (var playlist in playlists)
+                {
+                    var same = playlist.Issue is null ? playlist.TimelineKey() : null;
+                    <a asp-page="/Videos" asp-route-source="@source" asp-route-directory="@directory"
+                       asp-route-playlist="@playlist.Number" asp-fragment="disc" aria-current="@(current == playlist ? "true" : null)">
+                        <strong>@(playlist.Number).mpls</strong>
+                        @if (playlist.Items.Length > 0)
+                        {
+                            <span>@Timestamp(playlist.Duration)</span>
+                            <span>Фрагментов @playlist.Items.Length</span>
+                        }
+                        @if (playlist.Issue is not null)
+                        {
+                            <span class="missing">@IssueText(playlist.Issue)</span>
+                        }
+                        else if (same is not null && !seen.TryAdd(same, playlist.Number))
+                        {
+                            <span>Монтаж как в @seen[same]</span>
+                        }
+                        @if (playlist == main)
+                        {
+                            <span class="ready">Основной</span>
+                        }
+                        <svg aria-hidden="true"><use href="#next"/></svg>
+                    </a>
+                }
+            </div>
+        </details>
+    }
+</div>

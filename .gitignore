@@ -1,0 +1,61 @@
+# Личные заметки, исходный контекст, временные файлы и локальные настройки
+/temp/
+/TestResults/
+/CLAUDE.local.md
+/.claude/settings.local.json
+.env
+.env.*
+!.env.example
+*.local.json
+local.properties
+
+# Данные медиасервера и диагностика
+/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.bak
+*.bundle
+*.7z
+*.zip
+
+# Оригиналы и локальные образцы
+*.[mM][kK][vV]
+*.[mM][pP]4
+*.[mM]2[tT][sS]
+*.[iI][sS][oO]
+[bB][dD][mM][vV]/
+
+# Ключи подписи и сертификаты
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.dpapi
+keystore.properties
+
+# Сборки сервера и Android-клиента
+/server/**/bin/
+/server/**/obj/
+/server/**/TestResults/
+/android/**/build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+*.exe
+*.pdb
+
+# Локальные файлы IDE и Windows
+.vs/
+.idea/
+*.iml
+*.user
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,80 @@
+@page "/search"
+@model SearchModel
+@{
+    ViewData["Title"] = "Поиск";
+}
+<div class="intro">
+    <div>
+        <h1>Поиск по медиатеке</h1>
+        <p>Попробуйте название, год, имя серии или файла. Поиск работает без интернета.</p>
+    </div>
+</div>
+<section class="library results" data-library data-revision="@Model.Revision">
+    <div class="heading">
+        <h2>Результаты <span>@Model.Results.Count</span></h2>
+    </div>
+    @if (Model.Results.Count == 0)
+    {
+        <div class="empty">
+            <strong>@(Model.SearchTerm == null ? "Введите запрос" : "Ничего не найдено")</strong>
+        </div>
+    }
+    @foreach (var hit in Model.Results.Titles)
+    {
+        var title = hit.Title;
+        <a class="entry" id="title-@title.Id" asp-page="/Catalog" asp-route-category="@(hit.Series ? "series" : "movies")"
+           asp-route-id="@title.Id" asp-route-q="@Model.SearchTerm">
+            <div class="source">
+                <svg aria-hidden="true"><use href="@(hit.Series ? "#series" : "#film")"/></svg>
+                <div>
+                    <strong>@title.Name</strong>
+                    <span class="year">@title.Year</span>
+                    @if (hit.MatchedName != null || title.Alternate != null)
+                    {
+                        <div class="location">@(hit.MatchedName ?? title.Alternate)</div>
+                    }
+                </div>
+            </div>
+            <span>@(hit.Series ? "Сериал" : "Фильм")</span>
+            <svg aria-hidden="true"><use href="#next"/></svg>
+        </a>
+    }
+    @foreach (var hit in Model.Results.Episodes)
+    {
+        <a class="entry" id="episode-@hit.EpisodeId" data-variant-id="@hit.Variant"
+           asp-page="/Catalog" asp-route-category="series" asp-route-id="@hit.Show.Id"
+           asp-route-season="@hit.Season" asp-route-variant="@hit.Variant" asp-route-episode="@hit.EpisodeId"
+           asp-route-q="@Model.SearchTerm" asp-fragment="episode-@hit.EpisodeId">
+            <div class="source">
+                <svg aria-hidden="true"><use href="#series"/></svg>
+                <div>
+                    <strong>@hit.Show.Name · @($"S{hit.Season:D2}E{hit.Number:D2}")</strong>
+                    <span class="year">@hit.SeasonYear</span>
+                    @if (hit.Name != null)
+                    {
+                        <div class="location">@hit.Name</div>
+                    }
+                </div>
+            </div>
+            <span>Серия</span>
+            <svg aria-hidden="true"><use href="#next"/></svg>
+        </a>
+    }
+    @foreach (var hit in Model.Results.Files)
+    {
+        <a class="entry" id="file-@hit.Entry" data-variant-id="@hit.Variant"
+           asp-page="/Videos" asp-route-source="@hit.Source" asp-route-directory="@hit.Directory"
+           asp-route-q="@Model.SearchTerm" asp-route-video="@(hit.Disc ? null : (long?)hit.Entry)"
+           asp-fragment="@(hit.Disc ? "disc" : $"video-{hit.Entry}")">
+            <div class="source">
+                <svg aria-hidden="true"><use href="@(hit.Disc ? "#disc-icon" : "#folder")"/></svg>
+                <div>
+                    <strong>@hit.Name</strong>
+                    <div class="location">@hit.Location</div>
+                </div>
+            </div>
+            <span>@(hit.Disc ? "Blu-ray" : "Видео")</span>
+            <svg aria-hidden="true"><use href="#next"/></svg>
+        </a>
+    }
+</section>

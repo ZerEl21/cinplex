@@ -1,0 +1,15 @@
+@model LibrarySource
+@{
+    var status = Model.Status;
+    var (style, label) = status?.State switch
+    {
+        ScanState.Pending => ("waiting", "В очереди"),
+        ScanState.Scanning => ("running", "Сканирование"),
+        ScanState.Ready => ("ready", "Доступна"),
+        ScanState.Partial => ("missing", "Есть ошибки"),
+        ScanState.Unavailable => ("missing", "Недоступна"),
+        ScanState.Failed => ("missing", "Ошибка"),
+        _ => Model.Folder.Enabled ? ("waiting", "Ожидание") : ("off", "Отключена")
+    };
+}
+<span class="state @style" data-busy="@(Model.Folder.Enabled && status?.Busy != false ? "true" : "false")">@label</span>
