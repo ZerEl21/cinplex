@@ -83,6 +83,9 @@ val generateDemo by tasks.registering(GenerateDemo::class) {
 
 // Контрольная сборка для сравнения перемотки на одном устройстве.
 val media3Version = "1.12.0-rc01"
+val versionFile = rootProject.layout.projectDirectory.file("../version.txt")
+val cinplexVersion = providers.fileContents(versionFile).asText.get().trim()
+val privateWalls = providers.gradleProperty("privateWalls").orNull == "true"
 val seekBufferMs = providers.gradleProperty("seekBufferMs").orElse("500").get().toInt()
 require(seekBufferMs in setOf(300, 500, 1000))
 
@@ -94,8 +97,8 @@ android {
         applicationId = "dev.cinplex.tv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.7.6"
+        versionCode = 3
+        versionName = cinplexVersion
         buildConfigField("String", "BUILD_STAMP", "\"${Instant.now().toEpochMilli()}\"")
         buildConfigField("int", "SEEK_BUFFER_MS", seekBufferMs.toString())
     }
@@ -116,8 +119,12 @@ androidComponents.beforeVariants { variant ->
 }
 
 androidComponents.onVariants { variant ->
-    variant.sources.assets?.addGeneratedSourceDirectory(packageWalls, PackageWalls::assets)
-    variant.sources.assets?.addGeneratedSourceDirectory(generateDemo, GenerateDemo::assets)
+    if (variant.buildType == "debug" || privateWalls) {
+        variant.sources.assets?.addGeneratedSourceDirectory(packageWalls, PackageWalls::assets)
+    }
+    if (variant.buildType == "debug") {
+        variant.sources.assets?.addGeneratedSourceDirectory(generateDemo, GenerateDemo::assets)
+    }
 }
 
 // Стенд с временной SQLite нужен только для совместной проверки на Windows.

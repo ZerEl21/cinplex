@@ -197,6 +197,9 @@ internal fun Library(
     }
 
     TvLayout {
+        if (page == null && launch == null && error == null && !BuildConfig.DEBUG) {
+            TvUpdates(open = false) {}
+        }
         Box(Modifier.fillMaxSize()) {
             header.Draw(inDetail = page != null)
             key(page) {

@@ -15,11 +15,22 @@ public sealed class SettingsModel : PageModel
     internal bool UseTranslations => Connections.Translations.Enabled;
     internal string? ErrorFor { get; private set; }
     internal string? Error { get; private set; }
-    internal bool CanUpdate => HttpContext.RequestServices.GetService<ServerUpdates>() != null;
+    internal ServerUpdates? Updates => HttpContext.RequestServices.GetService<ServerUpdates>();
+
+    public IActionResult OnPostUpdateMode([FromForm] string mode)
+    {
+        if (Updates == null)
+            return NotFound();
+        if (!Enum.TryParse<UpdateMode>(mode, out var value) || !Enum.IsDefined(value) || mode != value.ToString())
+            return BadRequest();
+        if (!Updates.SetMode(value))
+            return Redirect("/settings?updated=update-error#updates");
+        return Redirect("/settings?updated=updates#updates");
+    }
 
     public async Task<IActionResult> OnPostUpdateAsync([FromForm] string? version, CancellationToken token)
     {
-        var updates = HttpContext.RequestServices.GetService<ServerUpdates>();
+        var updates = Updates;
         if (updates == null)
             return NotFound();
         var result = await updates.RequestAsync(version, token);

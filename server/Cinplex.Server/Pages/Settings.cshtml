@@ -30,16 +30,34 @@
         <a class="accent" asp-page="/Diagnostics">Открыть диагностику <svg aria-hidden="true"><use href="#next"/></svg></a>
     </div>
 </section>
-@if (Model.CanUpdate)
+@if (Model.Updates is { } updates)
 {
-    <section class="settings">
-        <form class="connection heading" method="post" asp-page-handler="Update" data-server-update>
+    var mode = updates.Mode;
+    <section class="settings connection" id="updates">
+        <form class="heading" method="post" asp-page-handler="Update" data-server-update>
             <div>
                 <h2>Cinplex Server · @ServerUpdates.Current</h2>
                 <p role="status">Обновления для Windows из GitHub Releases.</p>
             </div>
             <button type="submit" class="accent">Проверить обновления</button>
         </form>
+        <form class="actions update-modes" method="post" asp-page-handler="UpdateMode" aria-label="Режим обновлений">
+            @foreach (var (value, label) in new[] { (UpdateMode.Automatic, "Автоматически"),
+                (UpdateMode.Ask, "Спрашивать перед установкой"), (UpdateMode.Manual, "Вручную") })
+            {
+                <button name="mode" value="@value" aria-pressed="@(value == mode ? "true" : "false")">@label</button>
+            }
+        </form>
+        <p>@(mode switch
+        {
+            UpdateMode.Automatic => "Раз в сутки сервер проверяет обновления и сам устанавливает их, когда плеер закрыт.",
+            UpdateMode.Manual => "Сервер проверяет обновления только по кнопке.",
+            _ => "Раз в сутки сервер проверяет обновления и предлагает установить новую версию."
+        })</p>
+        @if (Request.Query["updated"] == "update-error")
+        {
+            <p class="missing" role="alert">Не удалось сохранить режим обновлений.</p>
+        }
     </section>
 }
 <div class="page-heading">

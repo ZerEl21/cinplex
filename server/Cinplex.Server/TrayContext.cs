@@ -16,6 +16,24 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
 
     public TrayContext() : this(OpenPanel) { }
 
+    internal Task<bool> ConfirmUpdateAsync(string version, CancellationToken token) =>
+        Menu.InvokeAsync(() =>
+        {
+            if (token.IsCancellationRequested)
+                return false;
+            var install = new TaskDialogButton("Обновить");
+            var later = new TaskDialogButton("Напомнить завтра");
+            var choice = TaskDialog.ShowDialog(new TaskDialogPage
+            {
+                Caption = "Cinplex Server",
+                Heading = $"Доступна новая версия Cinplex Server {version}",
+                Buttons = { install, later },
+                DefaultButton = later,
+                AllowCancel = true
+            });
+            return choice == install;
+        }, token);
+
     public void Show(string url)
     {
         // Создаём дескриптор в потоке трея до первого InvokeAsync из Razor Pages.
@@ -36,13 +54,17 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
 
     internal void ShowTv(HomeNetwork home, string devices)
     {
-        var link = new ToolStripMenuItem("Подключить ТВ");
-        Menu.Items.Insert(1, link);
         TvStatus? shown = null;
         var busy = false;
         var offered = new HashSet<TvAction>();
-        link.Click += async (_, _) => await Handle(home.Status);
-        tray.BalloonTipClicked += async (_, _) => await Handle(home.Status);
+        home.RequestPermission = status => Menu.BeginInvoke(async () => await Handle(status));
+        tray.BalloonTipClicked += async (_, _) =>
+        {
+            if (home.Status.Action == TvAction.Private)
+                await Handle(home.Status);
+            else
+                openPanel(devices);
+        };
         tvTimer.Tick += async (_, _) =>
         {
             var status = home.Status;
@@ -50,13 +72,6 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
                 return;
             shown = status;
             tray.Text = "Cinplex Server\n" + status.Text;
-            link.Text = status.Action switch
-            {
-                TvAction.Firewall => "Разрешить подключение ТВ…",
-                TvAction.Private => "ТВ недоступен в общедоступной сети…",
-                TvAction.Choose => "Выбрать подключение для ТВ…",
-                _ => "Подключение и устройства ТВ"
-            };
             if (status.Action == TvAction.None || !offered.Add(status.Action))
                 return;
             if (status.Action == TvAction.Private)
@@ -68,7 +83,7 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
 
         async Task Handle(TvStatus status)
         {
-            if (busy)
+            if (busy || home.Status != status)
                 return;
             busy = true;
             try
@@ -108,7 +123,7 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
                 home.Recheck();
                 if (!accepted && !Menu.IsDisposed)
                     tray.ShowBalloonTip(6000, "Cinplex Server",
-                        "Разрешение не получено. Повторить можно через значок Cinplex.", ToolTipIcon.Info);
+                        "Разрешение не получено. Повторите в настройках домашней сети.", ToolTipIcon.Info);
             }
             finally { busy = false; }
         }

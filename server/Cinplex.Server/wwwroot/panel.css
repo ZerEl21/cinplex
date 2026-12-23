@@ -363,6 +363,8 @@ footer { color: #9495a8; font-size: 14px; justify-content: center; padding: 24px
 .key-form a { padding-inline: 0; }
 .show-key { padding-inline: 12px; flex-shrink: 0; }
 .actions { display: flex; align-items: center; }
+.update-modes button { font-size: 14px; padding: 8px 14px; }
+.update-modes button[aria-pressed=true] { color: var(--accent); background: #c5afff18; box-shadow: inset 0 0 0 1px var(--accent); }
 .actions summary { color: var(--subtle); }
 .actions details button { margin-top: 8px; color: #ff9aab; }
 .privacy { display: flex; color: var(--subtle); gap: 12px; }

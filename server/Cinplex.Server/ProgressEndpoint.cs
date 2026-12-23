@@ -9,14 +9,19 @@ internal static class ProgressEndpoint
 {
     internal static void Map(WebApplication app, Action changed)
     {
+        var playback = app.Services.GetRequiredService<PlaybackGuard>();
         var group = app.MapGroup("/api/v1/playback/{variantId:long}");
         group.MapPost("/start", (long variantId, HttpContext context, LibraryStore library) =>
         {
+            using var starting = playback.TryRead();
+            if (starting == null)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             var token = context.Request.Headers["X-Cinplex-Version"].ToString();
             if (context.Items[typeof(Device)] is not Device device ||
                 VideoEndpoint.ReadVersion(context, variantId, token) is not { } version ||
                 library.StartWatching(variantId, version, device.Id) is not { } session)
                 return Results.NotFound();
+            playback.Start(device.Id, session.SessionId);
             return Results.Ok(session);
         });
         group.MapPut("/progress", (long variantId, HttpContext context, LibraryStore library) =>
@@ -46,6 +51,8 @@ internal static class ProgressEndpoint
             var result = library.ReportWatching(variantId, device.Id, update);
             if (result == WatchResult.Stale)
                 return Results.Conflict();
+            if (update.Event != WatchEvent.Save)
+                playback.Finish(device.Id, session);
             if (result == WatchResult.Saved)
                 changed();
             return Results.NoContent();

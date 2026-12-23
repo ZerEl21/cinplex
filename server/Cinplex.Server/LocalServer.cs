@@ -37,6 +37,7 @@ internal static class LocalServer
         builder.Services.AddRazorPages();
         if (updates != null)
             builder.Services.AddSingleton(updates);
+        builder.Services.AddSingleton(updates?.Playback ?? new PlaybackGuard());
         builder.Services.AddSingleton(new FolderStore(dataDirectory));
         builder.Services.AddSingleton<LibraryStore>();
         builder.Services.AddSingleton<HomeNetwork>();

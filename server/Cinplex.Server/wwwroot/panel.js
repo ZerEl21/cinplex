@@ -38,7 +38,6 @@ if (updateForm) {
         button.textContent = version ? "Обновить до " + version : "Проверить обновления";
         button.disabled = false;
     });
-    updateForm.requestSubmit();
 }
 
 // Маска — placeholder. Полученный по запросу секрет не отправляем обратно

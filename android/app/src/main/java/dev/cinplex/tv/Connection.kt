@@ -229,6 +229,7 @@ internal fun Connection(exit: () -> Unit) {
         action = Action.PAIR
     }
     val proposal = pending
+    var updates by remember { mutableStateOf(false) }
     ConnectionLayout(ready = !searching) {
         val first = remember { FocusRequester() }
         val target = Modifier.focusRequester(first)
@@ -334,7 +335,7 @@ internal fun Connection(exit: () -> Unit) {
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White)) {
                             append("подключить телевизор")
                         }
-                        append(" или добавьте его через значок Cinplex у часов.")
+                        append(" или откройте «Настройки → Домашняя сеть».")
                     },
                     Modifier.padding(top = 14.dp, bottom = 24.dp),
                     fontSize = 17.sp,
@@ -359,6 +360,12 @@ internal fun Connection(exit: () -> Unit) {
             }
         }
         if (message.isNotEmpty()) Hint(message)
+        if (!BuildConfig.DEBUG && !busy && !manual && !forgetting && proposal == null &&
+            (action == null || offline)
+        ) {
+            MenuButton("Обновления", icon = Symbol.RETRY) { updates = true }
+            TvUpdates(updates, automatic = !paired && !unreadable && !revoked) { updates = false }
+        }
         if (!busy) {
             LaunchedEffect(action, offline, more, manual, forgetting, proposal, revoked, unreadable) {
                 first.requestFocus()

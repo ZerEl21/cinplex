@@ -8,8 +8,8 @@ using Microsoft.Data.Sqlite;
 namespace Cinplex.Server;
 
 // Только установленный сервер получает адрес релизов и открытый ключ издателя.
-internal sealed class ServerUpdates(HttpClient client, string repository, byte[] publicKey,
-    string dataDirectory, Action exit) : IDisposable
+internal sealed partial class ServerUpdates(HttpClient client, string repository, byte[] publicKey,
+    string dataDirectory, Action exit, TimeProvider? clock = null) : IDisposable
 {
     internal static readonly string Current = typeof(ServerUpdates).Assembly.GetName().Version!.ToString(3);
     private const int MaxInstaller = 512 * 1024 * 1024;
@@ -18,7 +18,7 @@ internal sealed class ServerUpdates(HttpClient client, string repository, byte[]
     private FileStream? verified;
     internal string? Pending => verified?.Name;
     public void Dispose() => verified?.Dispose();
-    internal record Result(string Message, string? Version = null, bool Installing = false);
+    internal record Result(string Message, string? Version = null, bool Installing = false, bool Retry = false);
 
     internal static ServerUpdates? Installed(string dataDirectory, Action exit)
     {
@@ -41,10 +41,13 @@ internal sealed class ServerUpdates(HttpClient client, string repository, byte[]
         }
     }
 
-    internal async Task<Result> RequestAsync(string? installVersion, CancellationToken token)
+    internal Task<Result> RequestAsync(string? installVersion, CancellationToken token) =>
+        RequestAsync(installVersion, null, token);
+
+    private async Task<Result> RequestAsync(string? installVersion, Preferences? scheduled, CancellationToken token)
     {
         if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
-            return new("Проверка или установка уже идёт.");
+            return new("Проверка или установка уже идёт.", Retry: true);
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -67,9 +70,11 @@ internal sealed class ServerUpdates(HttpClient client, string repository, byte[]
             var assets = info.GetProperty("assets").EnumerateArray()
                 .Select(asset => asset.GetProperty("name").GetString()).ToHashSet();
             if (!assets.Contains(name) || !assets.Contains(name + ".sig"))
-                return new("Релиз ещё не готов. Не хватает установщика или подписи.");
+                return new("Релиз ещё не готов. Не хватает установщика или подписи.", Retry: true);
             if (installVersion != version.ToString(3))
                 return new($"Доступна версия {version}. Во время установки сервер перезапустится.", version.ToString(3));
+            if (!Playback.Idle)
+                return WaitForPlayback(installVersion);
 
             // Адрес из тела релиза и пути из запроса браузера не используем.
             var url = $"https://github.com/{repository}/releases/download/{tag}/{name}";
@@ -80,7 +85,22 @@ internal sealed class ServerUpdates(HttpClient client, string repository, byte[]
             setup.EnsureSuccessStatusCode();
             var folder = Directory.CreateDirectory(Path.Combine(dataDirectory, "Updates")).FullName;
             var file = Path.Combine(folder, "Cinplex-Server-Update.exe");
-            verified = await DownloadAsync(setup, file, name, bytes, timeout.Token);
+            var installer = await DownloadAsync(setup, file, name, bytes, timeout.Token);
+            lock (settingsLock)
+            {
+                // Пока файл загружался, могли сменить режим или включить фильм.
+                if (token.IsCancellationRequested || scheduled != null && !ReferenceEquals(scheduled, preferences))
+                {
+                    installer.Dispose();
+                    return new("Установка отменена.");
+                }
+                if (!Playback.TryInstall())
+                {
+                    installer.Dispose();
+                    return WaitForPlayback(installVersion);
+                }
+                verified = installer;
+            }
             return new("Сервер перезапускается. После установки откроется новая вкладка панели.", Installing: true);
         }
         catch (Exception e) when (e is InvalidDataException or CryptographicException)
@@ -90,7 +110,7 @@ internal sealed class ServerUpdates(HttpClient client, string repository, byte[]
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException
             or InvalidOperationException or KeyNotFoundException or IOException or UnauthorizedAccessException)
         {
-            return new("Не удалось получить обновление. Проверьте подключение к GitHub и свободное место.");
+            return new("Не удалось получить обновление. Проверьте подключение к GitHub и свободное место.", Retry: true);
         }
         finally
         {
@@ -98,6 +118,9 @@ internal sealed class ServerUpdates(HttpClient client, string repository, byte[]
                 Volatile.Write(ref busy, 0);
         }
     }
+
+    private static Result WaitForPlayback(string version) =>
+        new("Сначала выйдите из плеера на ТВ. Пауза тоже считается просмотром.", version, Retry: true);
 
     internal Task ExitAfterResponse()
     {

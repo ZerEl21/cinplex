@@ -77,7 +77,7 @@ public sealed class HomeNetworkTests
         return client;
     }
 
-    private async Task<HttpStatusCode> Post(string action, Guid invitation = default, long device = 0)
+    private async Task<HttpStatusCode> Post(string action, Guid invitation = default, long device = 0, Guid profile = default)
     {
         var html = await owner.GetStringAsync("/devices");
         var csrf = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
@@ -85,11 +85,34 @@ public sealed class HomeNetworkTests
         {
             ["__RequestVerificationToken"] = csrf,
             ["action"] = action,
+            ["profile"] = profile.ToString(),
             ["name"] = "TV",
             ["invitation"] = invitation.ToString(),
             ["device"] = device.ToString()
         }));
         return result.StatusCode;
+    }
+
+    [TestMethod]
+    public async Task PanelRequestsOnlyTheCurrentNetworkPrompt()
+    {
+        var id = Guid.NewGuid();
+        NetworkSnapshot snapshot = new([], true, new NetworkProfile(id, "Тест", NetworkCategory.Public));
+        await StartAutomatic(() => snapshot);
+        var prompts = new List<TvStatus>();
+        home.RequestPermission = prompts.Add;
+        var page = WebUtility.HtmlDecode(await owner.GetStringAsync("/devices"));
+        Assert.Contains("Сделать домашнюю сеть частной", page);
+        Assert.DoesNotContain("правой кнопкой", page);
+        Assert.AreEqual(HttpStatusCode.BadRequest, await Post("private", profile: Guid.NewGuid()));
+        Assert.AreEqual(HttpStatusCode.BadRequest, await Post("firewall"));
+        Assert.IsEmpty(prompts);
+        Assert.AreEqual(HttpStatusCode.Found, await Post("private", profile: id));
+        Assert.AreEqual(TvAction.Private, prompts.Single().Action);
+        snapshot = new([]);
+        await home.RefreshAsync(default);
+        Assert.AreEqual(HttpStatusCode.BadRequest, await Post("private", profile: id));
+        Assert.HasCount(1, prompts);
     }
 
     private async Task Pair(byte[] secret)
@@ -276,6 +299,8 @@ public sealed class HomeNetworkTests
         tv.DefaultRequestHeaders.Add("X-Cinplex-Version", version);
         using var started = await tv.PostAsync(path + "/start", null);
         started.EnsureSuccessStatusCode();
+        var playback = panel.Services.GetRequiredService<PlaybackGuard>();
+        Assert.IsFalse(playback.Idle);
         using var reply = JsonDocument.Parse(await started.Content.ReadAsStringAsync());
         var session = reply.RootElement.GetProperty("sessionId").GetString();
         async Task<HttpStatusCode> Report(HttpClient client, string sequence, string position, string reason,
@@ -299,6 +324,8 @@ public sealed class HomeNetworkTests
         using var another = Client(other);
         Assert.AreEqual(HttpStatusCode.Conflict, await Report(another, "1", "35000", "save"));
         Assert.AreEqual(HttpStatusCode.NoContent, await Report(tv, "2", "54000", "save"));
+        Assert.AreEqual(HttpStatusCode.Conflict, await Report(tv, "1", "35000", "exit"));
+        Assert.IsFalse(playback.Idle);
         Assert.AreEqual(HttpStatusCode.Conflict, await Report(tv, "1", "35000", "save"));
         var detail = await tv.GetStringAsync($"/api/v1/sources/1/videos/{file.Id}");
         Assert.DoesNotContain(session!, detail);
@@ -307,6 +334,7 @@ public sealed class HomeNetworkTests
         Assert.Contains("00:00:54", await owner.GetStringAsync(card));
         Assert.Contains("00:00:54", await owner.GetStringAsync("/videos?source=1"));
         Assert.AreEqual(HttpStatusCode.NoContent, await Report(tv, "3", "54000", "exit"));
+        Assert.IsTrue(playback.Idle);
         Assert.AreEqual(HttpStatusCode.Conflict, await Report(tv, "4", "35000", "save"));
         Assert.Contains("Просмотрено", WebUtility.HtmlDecode(await owner.GetStringAsync(card)));
         Assert.Contains("Просмотрено", WebUtility.HtmlDecode(await owner.GetStringAsync("/videos?source=1")));
@@ -316,6 +344,7 @@ public sealed class HomeNetworkTests
         Assert.AreEqual(HttpStatusCode.BadRequest, await Report(tv, "1", "0", "unwatched"));
         Assert.AreEqual(HttpStatusCode.Conflict, await Report(another, "1", "0", "unwatched", "0"));
         Assert.AreEqual(HttpStatusCode.NoContent, await Report(tv, "1", "0", "unwatched", "0"));
+        Assert.IsTrue(playback.Idle);
         Assert.AreEqual(HttpStatusCode.Conflict, await Report(tv, "2", "0", "ended"));
         Assert.DoesNotContain("Просмотрено", WebUtility.HtmlDecode(await owner.GetStringAsync(card)));
         Assert.DoesNotContain("Просмотрено", WebUtility.HtmlDecode(await owner.GetStringAsync("/videos?source=1")));

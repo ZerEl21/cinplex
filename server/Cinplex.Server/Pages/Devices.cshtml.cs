@@ -35,6 +35,15 @@ public sealed class DevicesModel : PageModel
         {
             switch (action)
             {
+                case "firewall":
+                case "private":
+                    var status = Home.Status;
+                    if (Home.RequestPermission == null ||
+                        !(action == "firewall" && status.Action == TvAction.Firewall ||
+                          action == "private" && status.Action == TvAction.Private && status.Network?.Id == profile))
+                        return BadRequest();
+                    Home.RequestPermission(status);
+                    return RedirectToPage();
                 case "enable":
                     if (await Home.StartAutomaticAsync())
                         return RedirectToPage();
@@ -64,7 +73,10 @@ public sealed class DevicesModel : PageModel
                     break;
                 case "revoke":
                     if (Home.Access.Revoke(device))
+                    {
+                        HttpContext.RequestServices.GetRequiredService<PlaybackGuard>().Forget(device);
                         return RedirectToPage();
+                    }
                     break;
                 default:
                     return BadRequest();

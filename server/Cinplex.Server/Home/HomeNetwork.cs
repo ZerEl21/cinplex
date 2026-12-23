@@ -24,7 +24,7 @@ internal sealed record TvStatus(string Text, TvAction Action = TvAction.None, Ne
 // Отдельный Kestrel в процессе трея. Никогда не регистрирует Razor,
 // статику, настройки или чтение отчётов, даже для привязанного ТВ.
 internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, ScanQueue scans,
-    HomeRuntime? runtime = null) : IHostedService
+    PlaybackGuard playback, HomeRuntime? runtime = null) : IHostedService
 {
     private readonly SemaphoreSlim changes = new(1, 1);
     private readonly SemaphoreSlim signal = new(0, 1);
@@ -42,6 +42,7 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
     internal string? DiscoveryName => publisher?.Running == true ? serviceName : null;
     internal bool Enabled { get; private set; }
     internal TvStatus Status { get; private set; } = new("Доступ с ТВ отключён.");
+    internal Action<TvStatus>? RequestPermission { get; set; }
     internal NetworkChoice[] Choices { get; private set; } = [];
     internal DeviceAccess Access { get; } = new(new HomeStore(folders), TimeProvider.System);
     internal ReportBook Reports { get; } = new(folders.ReportsDirectory, scans);
@@ -313,6 +314,7 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
         builder.Services.AddSingleton(library);
         builder.Services.AddSingleton(scans);
         builder.Services.AddSingleton(Reports);
+        builder.Services.AddSingleton(playback);
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.AddServerHeader = false;

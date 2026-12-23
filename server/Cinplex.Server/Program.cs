@@ -63,6 +63,8 @@ internal static class Program
     {
         using var server = LocalServer.Build(dataDirectory, tray.PickFolderAsync, home: home, updates: updates);
         server.StartAsync().GetAwaiter().GetResult();
+        using var stopping = new CancellationTokenSource();
+        Task? schedule = null;
         try
         {
             tray.Show(server.Urls.Single());
@@ -70,11 +72,15 @@ internal static class Program
                 tray.ShowTv(server.Services.GetRequiredService<HomeNetwork>(), server.Urls.Single() + "/devices");
             if (openPanel)
                 tray.Menu.Items[0].PerformClick();
+            if (updates != null)
+                schedule = Task.Run(() => updates.RunAsync(tray.ConfirmUpdateAsync, stopping.Token));
             Application.Run(tray);
         }
         finally
         {
+            stopping.Cancel();
             server.StopAsync().GetAwaiter().GetResult();
+            schedule?.GetAwaiter().GetResult();
         }
     }
 }

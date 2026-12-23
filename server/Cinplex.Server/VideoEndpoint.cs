@@ -52,6 +52,12 @@ internal static class VideoEndpoint
 
     private static async Task Serve(long variantId, string? version, HttpContext context, LibraryStore library)
     {
+        using var reading = context.RequestServices.GetRequiredService<PlaybackGuard>().TryRead();
+        if (reading == null)
+        {
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
         using var meter = context.RequestServices.GetService<ReportBook>()?.Begin(context);
         var protector = context.RequestServices.GetDataProtector($"Cinplex.Video.v1.{variantId}");
         var expected = version == null ? null : ReadVersion(context, variantId, version);

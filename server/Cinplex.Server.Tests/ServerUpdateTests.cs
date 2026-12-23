@@ -24,6 +24,8 @@ public sealed class ServerUpdateTests
         internal byte[] Payload { get; } = "synthetic installer"u8.ToArray();
         internal byte[] Signature { get; set; } = [];
         internal int Downloads { get; private set; }
+        internal int Checks { get; private set; }
+        internal Action? OnDownload { get; set; }
 
         internal void Sign(RSA key, string name = Name) =>
             Signature = key.SignData([.. Encoding.UTF8.GetBytes(name + "\n"), .. Payload],
@@ -37,6 +39,8 @@ public sealed class ServerUpdateTests
             if (Offline)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             if (url == "https://api.github.com/repos/example/cinplex/releases/latest")
+            {
+                Checks++;
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = JsonContent.Create(new
@@ -48,14 +52,133 @@ public sealed class ServerUpdateTests
                             .Select(name => new { name, browser_download_url = "https://other.invalid/" })
                     })
                 });
+            }
             var file = $"https://github.com/example/cinplex/releases/download/v{Next}/{Name}";
             Assert.IsTrue(url == file || url == file + ".sig");
             Downloads++;
+            if (url == file)
+                OnDownload?.Invoke();
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(url == file ? Payload : Signature)
             });
         }
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static Task<bool> NoPrompt(string version, CancellationToken token) =>
+        throw new AssertFailedException("Неожиданный запрос подтверждения.");
+
+    [TestMethod]
+    public async Task TomorrowIsTwentyFourHoursAfterDismissalEvenAcrossRestart()
+    {
+        using var temp = new TestFolders();
+        var releases = new Releases();
+        using var http = new HttpClient(releases);
+        var clock = new Clock();
+        ServerUpdates Start() => new(http, "example/cinplex", [], temp.Data, () => Assert.Fail(), clock);
+        using (var updates = Start())
+        {
+            Assert.AreEqual(UpdateMode.Ask, updates.Mode);
+            await updates.CheckScheduledAsync((version, _) =>
+            {
+                Assert.AreEqual(Next, version);
+                clock.Now = clock.Now.AddHours(2);
+                return Task.FromResult(false);
+            }, default);
+        }
+        using var again = Start();
+        clock.Now = clock.Now.AddHours(24).AddSeconds(-1);
+        await again.CheckScheduledAsync(NoPrompt, default);
+        Assert.AreEqual(1, releases.Checks);
+        clock.Now = clock.Now.AddSeconds(1);
+        await again.CheckScheduledAsync((_, _) => Task.FromResult(false), default);
+        Assert.AreEqual(2, releases.Checks);
+        Assert.AreEqual(0, releases.Downloads);
+        Assert.IsTrue(again.SetMode(UpdateMode.Manual));
+        using var manual = Start();
+        clock.Now = clock.Now.AddDays(10);
+        await manual.CheckScheduledAsync(NoPrompt, default);
+        Assert.AreEqual(2, releases.Checks);
+        Assert.AreEqual(Next, (await manual.RequestAsync(null, default)).Version);
+        Assert.AreEqual(3, releases.Checks);
+    }
+
+    [TestMethod]
+    [DataRow("Ask")]
+    [DataRow("Automatic")]
+    public async Task OnlyInstallWhileIdleAndAfterVerifyingSignature(string setting)
+    {
+        using var temp = new TestFolders();
+        using var key = RSA.Create(2048);
+        var releases = new Releases();
+        releases.Sign(key, Name + ".other");
+        using var http = new HttpClient(releases);
+        var clock = new Clock();
+        var exits = 0;
+        using var updates = new ServerUpdates(http, "example/cinplex", key.ExportSubjectPublicKeyInfo(),
+            temp.Data, () => exits++, clock);
+        var mode = Enum.Parse<UpdateMode>(setting);
+        Assert.IsTrue(updates.SetMode(mode));
+        var asked = 0;
+        Task<bool> Confirm(string version, CancellationToken token)
+        {
+            asked++;
+            return Task.FromResult(true);
+        }
+        var playback = updates.Playback;
+        var session = Guid.NewGuid();
+        playback.Start(1, session);
+        playback.Start(2, Guid.NewGuid());
+        playback.Finish(1, Guid.NewGuid());
+        playback.Forget(2);
+        await updates.CheckScheduledAsync(Confirm, default);
+        Assert.AreEqual(0, releases.Checks);
+        Assert.IsFalse((await updates.RequestAsync(Next, default)).Installing);
+        Assert.AreEqual(0, releases.Downloads);
+        playback.Finish(1, session);
+        using (playback.TryRead())
+            await updates.CheckScheduledAsync(Confirm, default);
+        Assert.AreEqual(1, releases.Checks);
+        await updates.CheckScheduledAsync(Confirm, default);
+        Assert.IsNull(updates.Pending);
+        Assert.AreEqual(0, exits);
+        releases.Sign(key);
+        clock.Now = clock.Now.AddDays(1);
+        await updates.CheckScheduledAsync(Confirm, default);
+        Assert.AreEqual(mode == UpdateMode.Ask ? 2 : 0, asked);
+        Assert.AreEqual(1, exits);
+        Assert.IsNotNull(updates.Pending);
+        Assert.IsNull(playback.TryRead());
+    }
+
+    [TestMethod]
+    public async Task StartingPlaybackOrDisablingAutomaticUpdatesDuringDownloadCancelsRestart()
+    {
+        using var temp = new TestFolders();
+        using var key = RSA.Create(2048);
+        var releases = new Releases();
+        releases.Sign(key);
+        using var http = new HttpClient(releases);
+        var clock = new Clock();
+        using var updates = new ServerUpdates(http, "example/cinplex", key.ExportSubjectPublicKeyInfo(),
+            temp.Data, () => Assert.Fail(), clock);
+        Assert.IsTrue(updates.SetMode(UpdateMode.Automatic));
+        releases.OnDownload = () => updates.Playback.Start(1, Guid.NewGuid());
+        await updates.CheckScheduledAsync(NoPrompt, default);
+        Assert.IsNull(updates.Pending);
+        updates.Playback.Forget(1);
+        clock.Now = clock.Now.AddDays(1);
+        releases.OnDownload = () => Assert.IsTrue(updates.SetMode(UpdateMode.Manual));
+        await updates.CheckScheduledAsync(NoPrompt, default);
+        Assert.IsNull(updates.Pending);
+        Assert.AreEqual(4, releases.Downloads);
+        Assert.AreEqual(UpdateMode.Manual, updates.Mode);
     }
 
     [TestMethod]
@@ -129,6 +252,16 @@ public sealed class ServerUpdateTests
         using var denied = await panel.PostAsync(route, null);
         Assert.AreEqual(HttpStatusCode.BadRequest, denied.StatusCode);
         var form = new Dictionary<string, string> { ["__RequestVerificationToken"] = token };
+        const string modeRoute = "/settings?handler=UpdateMode";
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await panel.PostAsync(modeRoute, null)).StatusCode);
+        form["mode"] = "42";
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await panel.PostAsync(modeRoute, new FormUrlEncodedContent(form))).StatusCode);
+        form["mode"] = "Manual";
+        using var saved = await panel.PostAsync(modeRoute, new FormUrlEncodedContent(form));
+        Assert.Contains("value=\"Manual\" aria-pressed=\"true\"", await saved.Content.ReadAsStringAsync());
+        Assert.AreEqual(UpdateMode.Manual, updates.Mode);
+        Assert.AreEqual(0, releases.Checks);
+        form.Remove("mode");
         using var check = await panel.PostAsync(route, new FormUrlEncodedContent(form));
         Assert.Contains(Next, await check.Content.ReadAsStringAsync());
         Assert.IsFalse(stopped.Task.IsCompleted);

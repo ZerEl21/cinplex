@@ -5,7 +5,7 @@ using Microsoft.Data.Sqlite;
 namespace Cinplex.Server.Metadata;
 
 internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetadataProvider? provider,
-    MovieConnections? movies = null)
+    MovieConnections? movies = null, bool loadArtwork = true)
     : BackgroundService
 {
     // Сигнал не несёт саму работу. После потери сигнала или остановки
@@ -67,7 +67,7 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
         MetadataJob? job = null;
         CancellationTokenSource? cancellation = null;
         Task<MetadataResult>? response = null;
-        var artwork = movies == null ? null : new ArtworkWorker(folders, movies, changed);
+        var artwork = movies == null || !loadArtwork ? null : new ArtworkWorker(folders, movies, changed);
 
         try
         {

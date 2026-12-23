@@ -83,10 +83,21 @@
             }
             @if (address == null)
             {
-                <p data-waiting-for-tv>@Model.Home.Status.Text</p>
-                @if (Model.Home.Status.Action is TvAction.Firewall or TvAction.Private)
+                var status = Model.Home.Status;
+                <p data-waiting-for-tv>@status.Text</p>
+                @if (status.Action is TvAction.Firewall or TvAction.Private)
                 {
-                    <p>Нажмите правой кнопкой на значок Cinplex у часов, чтобы посмотреть доступные действия.</p>
+                    <form method="post" class="actions">
+                        @if (status.Action == TvAction.Private)
+                        {
+                            <input type="hidden" name="profile" value="@status.Network?.Id">
+                            <button name="action" value="private">Сделать домашнюю сеть частной…</button>
+                        }
+                        else
+                        {
+                            <button name="action" value="firewall">Разрешить подключение ТВ…</button>
+                        }
+                    </form>
                 }
             }
             else if (request == null)

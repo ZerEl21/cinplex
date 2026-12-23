@@ -88,6 +88,7 @@ public sealed class HomeStartupTests
             home.Recheck();
             await WaitFor(() => home.Status.Action == TvAction.Firewall);
             Assert.IsNull(home.Address);
+            Assert.Contains("Разрешить подключение ТВ", WebUtility.HtmlDecode(await client.GetStringAsync("/devices")));
             permission = FirewallState.Blocked;
             home.Recheck();
             await WaitFor(() => home.Status.Text.Contains("запрещены"));

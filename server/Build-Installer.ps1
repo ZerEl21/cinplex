@@ -15,8 +15,7 @@ $directory = [IO.Path]::GetFullPath($Output, $PWD.Path)
 if (Test-Path -LiteralPath $directory) { throw 'Choose a new, empty output directory.' }
 $payload = Join-Path $directory 'payload'
 $release = Join-Path $directory 'release'
-$project = [xml](Get-Content -Raw -LiteralPath "$PSScriptRoot\Cinplex.Server\Cinplex.Server.csproj")
-$version = $project.Project.PropertyGroup.Version
+$version = (Get-Content -Raw -LiteralPath "$PSScriptRoot\..\version.txt").Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a three-part server version.' }
 if (!(Test-Path -LiteralPath $KeyFile -PathType Leaf)) {
     throw 'Signing key missing. Restore the original key. For the very first release only, use New-UpdateKey.ps1.'

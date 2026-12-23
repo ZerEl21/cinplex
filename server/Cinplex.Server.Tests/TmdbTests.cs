@@ -238,7 +238,9 @@ public sealed partial class TmdbTests
             Assert.IsNull(await services.Backup.CheckAsync(Key, default));
         Assert.IsNull(await services.Tmdb.CheckAsync(Key, default));
         api.Requests.Clear();
-        using var queue = new MetadataQueue(index.Store, () => { }, null, services);
+        // Считаем только запросы сопоставления. Собственные обращения галерей
+        // зависят от того, успела ли очередь перейти к графике до StopAsync.
+        using var queue = new MetadataQueue(index.Store, () => { }, null, services, loadArtwork: false);
         await queue.StartAsync(default);
         try
         {

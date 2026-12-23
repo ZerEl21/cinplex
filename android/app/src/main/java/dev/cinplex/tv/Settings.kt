@@ -73,6 +73,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
     var saved by remember { mutableStateOf(journal.saved) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var updates by remember { mutableStateOf(false) }
     fun refresh() {
         if (recording && !journal.recording && !busy) message = "Запись завершена."
         recording = journal.recording
@@ -130,12 +131,14 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
     TvLayout {
         MenuBackground(store, MenuScene.LENS, Color(0x240C0717))
         TopLine()
+        if (!BuildConfig.DEBUG) TvUpdates(updates, automatic = false) { updates = false }
         key(page) {
             val request = remember { FocusRequester() }
             val first = remember { focus }
             val parent = page.parent
+            val top = if (parent == null && BuildConfig.DEBUG) 87.dp else 72.dp
             Column(
-                Modifier.padding(start = 52.dp, top = if (parent == null) 87.dp else 72.dp).width(434.dp),
+                Modifier.padding(start = 52.dp, top = top).width(434.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (parent != null) {
@@ -187,6 +190,9 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                             if (recording) "Запись" else "",
                             next = SettingsPage.REPORT
                         )
+                        if (!BuildConfig.DEBUG) {
+                            option(5, "Обновления", Symbol.RETRY, BuildConfig.VERSION_NAME) { updates = true }
+                        }
                         when (focus) {
                             0 -> audio.hint
                             1 -> "Сколько видео загружать заранее и какими блоками читать файл."
@@ -198,6 +204,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                                     "включите совместимость."
                             }
                             3 -> "Этот телевизор подключён к домашней медиатеке."
+                            5 -> "Автообновление Cinplex и проверка новой версии."
                             else -> "Отправьте отчёт на компьютер или проверьте скорость чтения видео."
                         }
                     }

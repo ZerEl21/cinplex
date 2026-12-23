@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Windows.Forms;
 using Cinplex.Server.Home;
 using Cinplex.Server.Sources;
 
@@ -20,22 +21,24 @@ public sealed class TrayTests
         for (var i = 0; i < 2; i++)
         {
             bool opened = false, ready = false;
+            string?[] commands = [];
             using var tray = new TrayContext(_ => opened = true);
             _ = tray.Menu.Handle;
             using var timer = new System.Windows.Forms.Timer { Interval = 50 };
             var start = Environment.TickCount64;
             timer.Tick += (_, _) =>
             {
-                ready = tray.Menu.Items[1].Text == "Подключение и устройства ТВ" &&
-                    tray.StatusText.Contains("Доступ для ТВ включён");
+                ready = tray.StatusText.Contains("Доступ для ТВ включён");
                 if (ready || Environment.TickCount64 - start > 10000)
                 {
                     timer.Stop();
+                    commands = tray.Menu.Items.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray();
                     tray.Menu.Items[tray.Menu.Items.Count - 1].PerformClick();
                 }
             };
             timer.Start();
             Program.Run(temp.Data, tray, runtime);
+            CollectionAssert.AreEqual(new[] { "Открыть Cinplex", "Выход" }, commands);
             Assert.IsFalse(opened);
             Assert.IsTrue(ready);
         }
