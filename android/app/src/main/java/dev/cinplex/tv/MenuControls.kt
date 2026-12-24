@@ -47,6 +47,7 @@ internal enum class Symbol(val outline: String, val fill: String? = null) {
             "M5.5 12A6.5 6.5 0 0 1 12 5.5M18.5 12a6.5 6.5 0 0 1-6.5 6.5"
     ),
     RIGHT("m9 5 7 7-7 7"),
+    INFO("M2 12a10 10 0 1 1 20 0a10 10 0 1 1-20 0M12 11v6M12 7v.5"),
     DESKTOP("M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM12 17v4M7.5 21h9"),
     SOUND("M3 9h4l5-4v14l-5-4H3ZM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"),
     BUFFER("m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5"),

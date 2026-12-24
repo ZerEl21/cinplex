@@ -441,7 +441,7 @@ public sealed partial class TmdbTests
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             var html = await client.GetStringAsync("/settings");
             Assert.Contains("API Read Access Token", html);
-            Assert.Contains("This product uses the TMDB API", html);
+            Assert.Contains("This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.", html);
             Assert.Contains(TmdbRoutes.Api, html);
             Assert.Contains(TmdbRoutes.Images, html);
             Assert.DoesNotContain("Адрес сохранён", WebUtility.HtmlDecode(html));
@@ -577,7 +577,15 @@ public sealed partial class TmdbTests
                 Assert.AreEqual(before, provider.Info);
             }
             Assert.IsEmpty(fixture.Requests);
-            Assert.IsTrue(connections.Tmdb.Toggle(false, true));
+            Assert.Contains("Удалить токен и данные TMDB", html);
+            using var removal = await client.PostAsync("/settings", new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["provider"] = Tm,
+                ["action"] = "remove",
+                ["__RequestVerificationToken"] = token
+            }));
+            removal.EnsureSuccessStatusCode();
+            Assert.Contains("Очистить данные TMDB", WebUtility.HtmlDecode(await removal.Content.ReadAsStringAsync()));
             using var removed = await Show(Tm, token);
             Assert.AreEqual(HttpStatusCode.NotFound, removed.StatusCode);
             Assert.DoesNotContain(Key, await client.GetStringAsync("/settings"));

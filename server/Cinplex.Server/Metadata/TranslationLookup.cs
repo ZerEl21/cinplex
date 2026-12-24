@@ -39,7 +39,7 @@ internal sealed class TranslationLookup : IMetadataProvider, IDisposable
             Timeout = TimeSpan.FromSeconds(8),
             MaxResponseContentBufferSize = 64 * 1024
         };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Cinplex/0.1 (personal media server; film title lookup)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"Cinplex/{ServerUpdates.Current} (https://github.com/ZerEl21/cinplex)");
         http.DefaultRequestHeaders.Accept.ParseAdd("application/sparql-results+json");
         using var db = folders.Open();
         using var command = db.CreateCommand();

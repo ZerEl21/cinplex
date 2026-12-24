@@ -43,9 +43,25 @@
         {
             <button name="action" value="enable">Включить</button>
         }
-        <details>
-            <summary>@(tmdb ? "Удалить токен и адрес API" : "Удалить ключ")</summary>
-            <button name="action" value="remove">Подтвердить удаление</button>
-        </details>
+        @if (!tmdb)
+        {
+            <details>
+                <summary>Удалить ключ</summary>
+                <button name="action" value="remove">Подтвердить удаление</button>
+            </details>
+        }
     </form>
+}
+@if (tmdb)
+{
+    <details class="remove-tmdb">
+        <summary>@(Model.Saved ? "Удалить токен и данные TMDB" : "Очистить данные TMDB")</summary>
+        <p>Сервер удалит токен, адрес API, сведения и изображения TMDB, включая загруженные с TMDB
+            по ссылкам других сервисов. Видео и прогресс просмотра сохранятся.
+            Остальные подключённые сервисы попробуют заполнить карточки заново.</p>
+        <form method="post" class="actions">
+            <input type="hidden" name="provider" value="@Model.Name">
+            <button name="action" value="remove">Подтвердить удаление</button>
+        </form>
+    </details>
 }

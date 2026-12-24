@@ -38,6 +38,8 @@ public sealed class MovieConnectionTests
                 if (name == TranslationLookup.Source)
                 {
                     Assert.AreEqual("https://query.wikidata.org/sparql", request.RequestUri!.GetLeftPart(UriPartial.Path));
+                    Assert.AreEqual($"Cinplex/{ServerUpdates.Current} (https://github.com/ZerEl21/cinplex)",
+                        request.Headers.UserAgent.ToString());
                     Assert.IsFalse(request.Headers.Contains("X-API-KEY"));
                     Assert.IsNull(request.Headers.Authorization);
                     var query = Uri.UnescapeDataString(request.RequestUri.Query);

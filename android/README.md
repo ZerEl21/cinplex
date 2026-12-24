@@ -90,6 +90,19 @@ Debug и Release используют одинаковые готовые фон
 фокус к исходной строке. Забыть сервер можно в «Домашней сети» с подтверждением.
 [Проверка запуска и меню](../.project/guides/playback.md#приёмка-73).
 
+### О программе
+
+Откройте «Настройки → О программе». Здесь видны версия, знак TMDB,
+уведомление и другие источники сведений. В «Лицензиях и уведомлениях»
+стрелки вверх и вниз прокручивают текст, «Назад» возвращает к версии.
+Доступ к интернету для чтения не нужен.
+
+В Debug и Release [Gradle](app/build.gradle.kts) копирует общие [MIT](../LICENSE)
+и [Apache 2.0](../licenses/Apache-2.0.txt) в `assets/licenses`. Рядом находятся
+[состав приложения](app/src/main/assets/licenses/components.txt),
+[уведомления библиотек](app/src/main/assets/licenses/dolby-vision.txt)
+и [сведения об афишах](app/src/main/assets/licenses/posters.txt).
+
 ### Выход и возврат на ТВ
 
 У Cinplex одна [Activity](app/src/main/AndroidManifest.xml). При повторном

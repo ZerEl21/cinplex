@@ -268,6 +268,9 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
     private bool IsTmdb => Name == TmdbLookup.Source;
     private bool Primary => Name == MovieLookup.PK;
     public long? Revision => state is { Enabled: true } current ? current.Version : null;
+    // Удаление доступа запрещает и автоматическую загрузку с CDN по ссылкам
+    // других API. До первого подключения и при паузе сохраняем прежний режим.
+    internal bool TmdbRemoved => IsTmdb && state is { Version: > 0, Secret: null };
     internal string? TmdbApiAddress => TmdbRoutes.DisplayAddress(state.ApiBase, false);
     internal ConnectionInfo Info
     {
@@ -333,7 +336,7 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
 
     // Вызывается под gate. Изменение подключения и запись секрета атомарны.
     // Результат HTTP может обновить только ту ревизию, с которой был начат.
-    private void Save(State next)
+    private void Save(State next, bool purgeTmdb = false)
     {
         using var db = folders.Open();
         using var transaction = db.BeginTransaction();
@@ -360,7 +363,9 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
         command.Parameters.AddWithValue("$base", (object?)next.ApiBase ?? DBNull.Value);
         command.Parameters.AddWithValue("$requests", next.Requests);
         command.ExecuteNonQuery();
-        if (next.Version != state.Version && IsTmdb)
+        if (purgeTmdb)
+            MetadataStore.PurgeTmdb(command);
+        else if (next.Version != state.Version && IsTmdb)
         {
             // Валидатор одного маршрута не передаём другому.
             command.CommandText = "UPDATE metadata_snapshots SET etag = NULL, last_modified_utc = NULL WHERE provider = 'tmdb'";
@@ -390,9 +395,10 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
 
     internal bool Toggle(bool enabled, bool remove = false)
     {
+        var purge = IsTmdb && remove;
         lock (gate)
         {
-            if (state.Secret == null)
+            if (state.Secret == null && !purge)
                 return false;
             Save(state with
             {
@@ -402,8 +408,10 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
                 Enabled = enabled && !remove,
                 Problem = remove ? null : state.Problem,
                 Resume = remove ? null : state.Resume
-            });
+            }, purge);
         }
+        if (purge)
+            folders.Artwork.RequestPrune();
         folders.NotifyCatalog();
         return true;
     }

@@ -7,6 +7,28 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Общие с Windows тексты берём из репозитория и в чистой сборке.
+abstract class PackageLicenses : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val texts: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun copyLicenses() {
+        val directory = assets.dir("licenses").get().asFile
+        directory.mkdirs()
+        for (text in texts) text.copyTo(directory.resolve(text.name), overwrite = true)
+    }
+}
+
+val packageLicenses by tasks.registering(PackageLicenses::class) {
+    texts.from(rootProject.files("../LICENSE", "../licenses/Apache-2.0.txt"))
+    assets.set(layout.buildDirectory.dir("generated/licenseAssets"))
+}
+
 abstract class GenerateDemo : Exec() {
     @get:OutputDirectory
     abstract val assets: DirectoryProperty
@@ -76,6 +98,7 @@ androidComponents.beforeVariants { variant ->
 }
 
 androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(packageLicenses, PackageLicenses::assets)
     if (variant.buildType == "debug") {
         variant.sources.assets?.addGeneratedSourceDirectory(generateDemo, GenerateDemo::assets)
     }

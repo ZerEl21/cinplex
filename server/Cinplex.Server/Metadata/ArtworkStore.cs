@@ -226,11 +226,12 @@ internal sealed partial class MetadataStore
     internal bool PublishArtwork(ArtworkJob job, ArtworkChoice choice, ArtworkImage image,
         ArtworkGallery gallery, ArtworkCandidate candidate, DateTime now) => choice.Until > now &&
         ArtworkCurrent(job, now, command => Execute(command, """
-            INSERT OR REPLACE INTO artwork_files(title_id, season, role, episode_id, provider, external_id,
+            INSERT OR REPLACE INTO artwork_files(title_id, season, role, episode_id, provider, external_id, tmdb_image,
                 language, score, file_key, url_hash, mime, width, height, size, fetched_utc, refresh_utc, expires_utc)
-            VALUES ($id, $season, $role, $episode, $provider, $external, $language, $score, $key, $hash,
+            VALUES ($id, $season, $role, $episode, $provider, $external, $tmdbImage, $language, $score, $key, $hash,
                 $mime, $width, $height, $size, $now, $refresh, $expires)
             """, ("$id", job.Title), ("$season", job.Season), ("$role", choice.Role.ToString()),
+            ("$tmdbImage", candidate.Url.StartsWith(TmdbRoutes.Images, StringComparison.Ordinal)),
             ("$episode", choice.Episode), ("$provider", choice.Provider), ("$external", gallery.Id),
             ("$language", candidate.Language), ("$score", choice.Score), ("$key", image.Key), ("$hash", choice.Hash),
             ("$mime", image.Mime), ("$width", image.Width), ("$height", image.Height), ("$size", image.Size),

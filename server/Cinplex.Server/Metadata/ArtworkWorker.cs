@@ -26,7 +26,7 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
             cancellation!.Dispose();
             running = null;
         }
-        if (cleanup <= now)
+        if (folders.Artwork.TakePruneRequest() || cleanup <= now)
         {
             folders.Artwork.Prune(folders);
             cleanup = now.AddMinutes(5);
@@ -191,7 +191,8 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
         var retry = false;
         // Если пришло время проверки файла, сначала пробуем ту же картинку
         // из актуальной галереи. Сохранённый хеш сам по себе не даёт URL.
-        var options = candidates.Take(3).ToArray();
+        var options = candidates.Where(c => !movies.Tmdb.TmdbRemoved ||
+            !c.Url.StartsWith(TmdbRoutes.Images, StringComparison.Ordinal)).Take(3).ToArray();
         if (previous == null && options.Length > 1 && !(job.RecheckSeriesPoster && options[0].Role == ArtworkRole.Poster))
         {
             var current = job.Choices.SingleOrDefault(c => c.Provider == gallery.Provider &&

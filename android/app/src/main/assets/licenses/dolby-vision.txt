@@ -8,6 +8,14 @@ MIT License
 
 Copyright (c) 2026 Suyash Belekar (ExoplayerHdrUtils)
 Copyright (c) 2025 quietvoid (dolby_vision)
+Copyright (c) 2021 quietvoid (bitvec_helpers)
+Copyright (c) 2018 myrrlyn (Alexander Payne) (bitvec, wyz)
+Copyright (c) 2020 myrrlyn (Alexander Payne) (funty)
+Copyright (c) 2019 kneecaw (Nika Layzell) (radium)
+Copyright (c) 2017 Elliot Linder <darfink@gmail.com> (tap)
+Copyright (c) 2015 Andrew Gallant (memchr)
+Copyright (c) 2015 Markus Westerlind (combine)
+Copyright (c) 2018 Carl Lerche (bytes)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

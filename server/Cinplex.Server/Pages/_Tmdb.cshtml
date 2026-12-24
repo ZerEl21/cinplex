@@ -36,6 +36,10 @@
         </span>
     </div>
     <p>Ищет фильмы, сериалы и изображения. Недостающие названия дополняют другие подключённые сервисы.</p>
+    @if (api.Problem is Problem.Key or Problem.Forbidden)
+    {
+        <p>Если TMDB отозвал доступ, удалите токен и данные TMDB в настройках подключения ниже.</p>
+    }
     @if (api.Enabled)
     {
         <p class="quota">Запросов Cinplex за период · @api.Requests · Новый период @api.Reset.ToLocalTime().ToString("dd.MM в HH:mm")</p>

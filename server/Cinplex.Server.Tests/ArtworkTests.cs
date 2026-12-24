@@ -432,6 +432,146 @@ public sealed class ArtworkTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PurgeTmdbRespectsTheImageHostAndSurvivesRestart(bool legacy)
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var api = new Fixture();
+        using var clients = api.Build(index);
+        await api.Prepare(index, clients, Pk);
+        await Run(index, clients);
+        var card = index.Movie.Title;
+        var poster = card.PosterUrl.Split('/').Last();
+        Assert.AreEqual(2L, index.Sql("SELECT count(*) FROM artwork_files WHERE provider = 'poiskkino' AND tmdb_image = 1"));
+        Assert.IsNotNull(index.Store.Artwork.Read(poster));
+        if (legacy)
+            index.Sql("UPDATE artwork_files SET tmdb_image = NULL");
+        else
+            index.Sql("DELETE FROM artwork_galleries");
+        Assert.IsTrue(clients.Tmdb.Toggle(false, remove: true));
+        Assert.IsNull(index.Library.Artwork(card.Id, "Poster", -1, 0, poster, () => { }));
+        Assert.AreEqual(1L, index.Sql("SELECT count(*) FROM artwork_files"));
+        Assert.AreEqual(card.Backdrop, index.Movie.Title.Backdrop);
+        Assert.AreEqual(Pk, index.Movie.Title.Credits?.Name);
+        index.Restart();
+        using var again = api.Build(index);
+        api.Calls.Clear();
+        await Run(index, again);
+        Assert.IsFalse(api.Calls.Any(c => c.Contains("/t/p/")));
+        Assert.IsNull(index.Store.Artwork.Read(poster));
+        Assert.IsTrue(again.Tmdb.TmdbRemoved);
+        Assert.IsNull(await again.Tmdb.CheckAsync("restored", default));
+        Assert.IsFalse(again.Tmdb.TmdbRemoved);
+        Assert.IsNull(index.Sql("PRAGMA foreign_key_check"));
+    }
+
+    [TestMethod]
+    public async Task RemoveTmdbRequeuesFallbackAndPreservesWatchState()
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var source = index.Movie.Sources.Single();
+        index.Sql("INSERT INTO home_devices(name, approved_utc, token_hash) VALUES ('TV', 1, randomblob(32))");
+        using (var video = index.Library.OpenVideo(source.Variant)!)
+        {
+            var session = index.Library.StartWatching(source.Variant, video.Version, 1)!;
+            Assert.AreEqual(WatchResult.Saved, index.Library.ReportWatching(source.Variant, 1,
+                new(session.SessionId, 1, 123456, 3600000, WatchEvent.Exit)));
+        }
+        var api = new Fixture();
+        using var clients = api.Build(index);
+        var store = await api.Prepare(index, clients, Tm, Pk);
+        await Run(index, clients);
+        var before = index.Movie.Title;
+        Assert.AreEqual(Tm, before.Credits?.Name);
+        Assert.IsTrue(clients.Tmdb.Toggle(false));
+        Assert.AreEqual(before.PosterUrl, index.Movie.Title.PosterUrl);
+        Assert.IsNull(await clients.Tmdb.CheckAsync("replacement", default));
+        Assert.AreEqual(before.PosterUrl, index.Movie.Title.PosterUrl);
+        var late = store.TakeArtwork(DateTime.UtcNow.AddSeconds(5))!;
+        Assert.IsNotNull(late);
+        Assert.IsTrue(clients.Tmdb.Toggle(false, remove: true));
+        Assert.IsFalse(store.ArtworkCurrent(late, DateTime.UtcNow));
+        Assert.IsNull(index.Sql("SELECT 1 FROM metadata_snapshots WHERE provider = 'tmdb'"));
+        Assert.IsNull(index.Sql("SELECT 1 FROM artwork_galleries WHERE provider = 'tmdb'"));
+        Assert.IsNull(index.Sql("SELECT 1 FROM metadata_jobs WHERE provider = 'tmdb'"));
+        var pk = new MetadataStore(index.Store, Pk, clients);
+        pk.Reconcile(default);
+        var next = pk.Take(DateTime.UtcNow, clients.Primary.Revision!.Value)!;
+        Assert.IsNotNull(next);
+        Assert.IsTrue(pk.Complete(next, await clients.Primary.FetchAsync(next.Request, default),
+            DateTime.UtcNow, clients.Primary));
+        Assert.AreEqual(Pk, index.Movie.Title.Credits?.Name);
+        Assert.AreEqual(before.Id, index.Movie.Title.Id);
+        Assert.AreEqual(source.Variant, index.Movie.Sources.Single().Variant);
+        Assert.AreEqual(123456L, index.Movie.Sources.Single().Entry.Progress?.PositionMs);
+        Assert.AreEqual(123456L, index.Library.ClientVideo(1, source.Entry.Id)?.Progress?.PositionMs);
+        Assert.IsNull(index.Sql("PRAGMA foreign_key_check"));
+    }
+
+    [TestMethod]
+    public async Task PurgeTmdbKeepsCacheBytesWithAnIndependentReference()
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var api = new Fixture();
+        using var clients = api.Build(index);
+        await api.Prepare(index, clients, Pk);
+        await Run(index, clients);
+        var backdrop = index.Movie.Title.Backdrop!.Split('/').Last();
+        var poster = index.Movie.Title.PosterUrl.Split('/').Last();
+        // Два источника прислали одинаковый файл. Удаляется только связь с CDN.
+        index.Sql("""
+            UPDATE artwork_files SET file_key = (SELECT file_key FROM artwork_files WHERE role = 'Backdrop')
+            WHERE role = 'Logo'
+            """);
+        Assert.IsTrue(clients.Tmdb.Toggle(false, remove: true));
+        await Run(index, clients);
+        Assert.IsNull(index.Store.Artwork.Read(poster));
+        Assert.IsNotNull(index.Store.Artwork.Read(backdrop));
+        Assert.IsNotNull(index.Library.Artwork(index.Movie.Title.Id, "Backdrop", -1, 0, backdrop, () => { }));
+    }
+
+    [TestMethod]
+    public async Task PurgeTmdbRemovesSeasonDataButKeepsTheLocalEpisode()
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.S01E01.mkv");
+        index.Scan(1);
+        var source = index.Show.Sources.Single();
+        var api = new Fixture { Series = true };
+        using var clients = api.Build(index);
+        Assert.IsNull(await clients.Tmdb.CheckAsync("synthetic", default));
+        var store = new MetadataStore(index.Store, Tm, clients);
+        store.Reconcile(default);
+        var now = DateTime.UtcNow;
+        var job = store.Take(now, clients.Tmdb.Revision!.Value)!;
+        var title = new MatchedTitle(new(Tm, "80"), "Маяк", "Beacon", 2019, ExpiresUtc: now.AddMonths(6));
+        var episode = new RemoteEpisode(1, 1, 1, "123", "Начало", null, Still: Cdn + "background.jpg");
+        var season = new SeasonSnapshot(1, null, [new(EpisodeMatcher.Standard, [episode])],
+            now.AddMonths(6), Posters: [new(ArtworkRole.Season, api.Poster)]);
+        Assert.IsTrue(store.Complete(job, new MatchedSeries(title, new([1], [], "Year"), [season]), now, clients.Tmdb));
+        await Run(index, clients);
+        var key = index.Show.Sources.Single().Still!.Split('/').Last();
+        Assert.IsTrue(clients.Tmdb.Toggle(false, remove: true));
+        store.Reconcile(default);
+        await Run(index, clients);
+        Assert.IsNull(index.Sql("SELECT 1 FROM metadata_seasons"));
+        Assert.IsNull(index.Sql("SELECT 1 FROM metadata_episode_links"));
+        Assert.IsNull(index.Sql("SELECT 1 FROM artwork_files"));
+        Assert.IsNull(index.Store.Artwork.Read(key));
+        var after = index.Show.Sources.Single();
+        Assert.AreEqual((source.EpisodeId, source.Variant), (after.EpisodeId, after.Variant));
+        Assert.IsNull(after.ExternalEpisode);
+        Assert.IsNull(index.Sql("PRAGMA foreign_key_check"));
+    }
+
+    [TestMethod]
     public async Task CachedKinopoiskImagesKeepTheirOwnLifetimeAcrossTmdbUpdates()
     {
         using var index = new Index();

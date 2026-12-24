@@ -1,0 +1,13 @@
+Cinplex Server
+
+Код Cinplex — MIT (LICENSE).
+
+.NET Runtime, Windows Desktop Runtime, ASP.NET Core и Microsoft.Data.Sqlite
+  MIT — dotnet-MIT.txt
+  Дополнительные уведомления — dotnet-NOTICES.txt и aspnetcore-NOTICES.txt
+
+SQLitePCLRaw — Apache License 2.0 (Apache-2.0.txt)
+SQLite — общественное достояние (https://www.sqlite.org/copyright.html)
+
+Для отдельной программы ffprobe см. tools/NOTICE.txt в папке сервера.
+Сведения об источниках метаданных приведены в настройках Cinplex Server.

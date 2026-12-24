@@ -74,6 +74,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var updates by remember { mutableStateOf(false) }
+    var about by rememberSaveable { mutableStateOf(false) }
     fun refresh() {
         if (recording && !journal.recording && !busy) message = "Запись завершена."
         recording = journal.recording
@@ -132,11 +133,12 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
         MenuBackground(store, MenuScene.LENS, Color(0x240C0717))
         TopLine()
         if (!BuildConfig.DEBUG) TvUpdates(updates, automatic = false) { updates = false }
+        if (about) About { about = false }
         key(page) {
             val request = remember { FocusRequester() }
             val first = remember { focus }
             val parent = page.parent
-            val top = if (parent == null && BuildConfig.DEBUG) 87.dp else 72.dp
+            val top = if (parent == null && !BuildConfig.DEBUG) 64.dp else 72.dp
             Column(
                 Modifier.padding(start = 52.dp, top = top).width(434.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -151,7 +153,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                     }
                 }
                 Text(page.title, fontWeight = FontWeight.Bold, fontSize = if (parent == null) 42.sp else 38.sp)
-                Spacer(Modifier.height(if (parent == null) 19.dp else 15.dp))
+                Spacer(Modifier.height(if (parent == null) 9.dp else 15.dp))
 
                 @Composable
                 fun option(
@@ -164,9 +166,10 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                     next: SettingsPage? = null,
                     action: () -> Unit = { enter(checkNotNull(next)) }
                 ) {
+                    val row = if (parent == null && !BuildConfig.DEBUG) Modifier.height(43.dp) else Modifier
                     MenuButton(
                         label,
-                        if (first == index) Modifier.focusRequester(request) else Modifier,
+                        if (first == index) row.focusRequester(request) else row,
                         icon, value, detail, checked, next != null,
                         onFocus = { focus = index }, action = action
                     )
@@ -193,6 +196,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                         if (!BuildConfig.DEBUG) {
                             option(5, "Обновления", Symbol.RETRY, BuildConfig.VERSION_NAME) { updates = true }
                         }
+                        option(6, "О программе", Symbol.INFO) { about = true }
                         when (focus) {
                             0 -> audio.hint
                             1 -> "Сколько видео загружать заранее и какими блоками читать файл."
@@ -205,6 +209,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                             }
                             3 -> "Этот телевизор подключён к домашней медиатеке."
                             5 -> "Автообновление Cinplex и проверка новой версии."
+                            6 -> "Версия приложения, источники данных и лицензии."
                             else -> "Отправьте отчёт на компьютер или проверьте скорость чтения видео."
                         }
                     }

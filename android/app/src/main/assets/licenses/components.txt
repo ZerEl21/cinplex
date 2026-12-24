@@ -1,0 +1,24 @@
+Cinplex для Android TV
+
+Код Cinplex распространяется на условиях MIT (LICENSE).
+Уведомления о двух фоновых изображениях приведены в posters.txt.
+
+Apache License 2.0 (Apache-2.0.txt)
+
+AndroidX, включая Compose, TV Material, Media3 и Graphics Path
+Copyright The Android Open Source Project
+Roboto Medium (цифры в Media3 UI)
+Copyright 2011 Google Inc. All Rights Reserved.
+Kotlin, JetBrains Annotations, kotlinx.coroutines, kotlinx.serialization
+Google Gson, Guava, failureaccess, JSpecify
+
+Нативная библиотека libdovi_android
+
+Для ExoplayerHdrUtils, dolby_vision и компонентов под MIT см. dolby-vision.txt.
+Для следующих компонентов применяются условия Apache License 2.0
+в рамках предоставленного авторами выбора лицензий.
+
+The Rust Project, Copyright (c) The Rust Project Contributors
+addr2line, adler2, anyhow, bitstream-io, cesu8, cfg-if, crc, crc-catalog,
+gimli, hashbrown, jni, jni-sys, libc, log, miniz_oxide, object,
+rustc-demangle, thiserror, tinyvec

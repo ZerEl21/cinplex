@@ -37,6 +37,31 @@ if ($ReleaseDirectory) {
 dotnet publish "$PSScriptRoot\Cinplex.Server" -c Release -r win-x64 --self-contained true -o $Output @options
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
 
+# dotnet publish оставляет тексты лицензий в NuGet. Берём их именно
+# из тех пакетов среды, которые присутствуют в опубликованном deps.json.
+$licenses = Join-Path $Output 'licenses'
+[void][IO.Directory]::CreateDirectory($licenses)
+Copy-Item -LiteralPath "$PSScriptRoot/../LICENSE", "$PSScriptRoot/../licenses/Apache-2.0.txt", "$PSScriptRoot/NOTICES.txt" -Destination $licenses
+$assets = Get-Content -Raw -LiteralPath "$PSScriptRoot/Cinplex.Server/obj/project.assets.json" | ConvertFrom-Json -AsHashtable
+$deps = Get-Content -Raw -LiteralPath "$Output/Cinplex.Server.deps.json" | ConvertFrom-Json -AsHashtable
+foreach ($component in 'NETCore', 'AspNetCore', 'WindowsDesktop') {
+    $name = "Microsoft.$component.App.Runtime.win-x64"
+    $pack = @($deps.libraries.Keys | Where-Object { $_ -like "runtimepack.$name/*" })
+    if ($pack.Count -ne 1) { throw "Cannot identify runtime: $name" }
+    $path = $pack[0].Substring('runtimepack.'.Length).ToLowerInvariant()
+    $folder = $assets.packageFolders.Keys | ForEach-Object { Join-Path $_ $path } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
+    if (!$folder) { throw "Missing runtime package: $path" }
+    if ($component -eq 'NETCore') {
+        Copy-Item -LiteralPath "$folder/LICENSE.TXT" -Destination "$licenses/dotnet-MIT.txt"
+    }
+    $notice = "$folder/THIRD-PARTY-NOTICES.TXT"
+    if ($component -ne 'WindowsDesktop' -or (Test-Path -LiteralPath $notice)) {
+        $prefix = if ($component -eq 'NETCore') { 'dotnet' } else { $component.ToLowerInvariant() }
+        Copy-Item -LiteralPath $notice -Destination "$licenses/$prefix-NOTICES.txt"
+    }
+}
+
 foreach ($file in $files) {
     if ($file.Name.StartsWith('tools/')) {
         $target = Join-Path $Output $file.Name

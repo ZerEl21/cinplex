@@ -11,6 +11,10 @@ internal sealed record ArtworkImage(string Key, string Mime, int Width, int Heig
 
 internal sealed class ArtworkCache(string dataDirectory)
 {
+    private int pruneRequested;
+    internal void RequestPrune() => Interlocked.Exchange(ref pruneRequested, 1);
+    internal bool TakePruneRequest() => Interlocked.Exchange(ref pruneRequested, 0) != 0;
+
     internal string DirectoryPath { get; } = Path.Combine(dataDirectory, "cache", "artwork");
     internal static bool ValidKey(string key) => key.Length == 64 && key.All(char.IsAsciiHexDigitUpper);
 

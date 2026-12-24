@@ -203,6 +203,7 @@ public sealed class FolderStore
         AddColumn("metadata_jobs", "lookup_version", "INTEGER NOT NULL DEFAULT 1");
         AddColumn("metadata_jobs", "translation", "TEXT");
         AddColumn("artwork_jobs", "selection_version", "INTEGER NOT NULL DEFAULT 1");
+        AddColumn("artwork_files", "tmdb_image", "INTEGER");
         // Расширение поиска не отменяет проверенных карточек и их сроков.
         // Подбираем старые отказы один раз, даже если срок повтора не задан.
         command.CommandText = """
