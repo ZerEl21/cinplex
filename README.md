@@ -10,6 +10,7 @@
 будут доступны в [GitHub Releases](https://github.com/ZerEl21/cinplex/releases).
 О проверке и установке обновлений см. [Windows](server/README.md#установщик-и-обновления-windows)
 и [Android TV](android/README.md#обновления-приложения).
+Для разработчиков — [подготовка выпуска](release/README.md).
 
 ## Возможности
 

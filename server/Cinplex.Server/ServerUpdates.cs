@@ -20,6 +20,10 @@ internal sealed partial class ServerUpdates(HttpClient client, string repository
     public void Dispose() => verified?.Dispose();
     internal record Result(string Message, string? Version = null, bool Installing = false, bool Retry = false);
 
+    private static Version? StableVersion(string text) =>
+        Regex.IsMatch(text, @"\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z") &&
+        Version.TryParse(text, out var version) && version.ToString(3) == text ? version : null;
+
     internal static ServerUpdates? Installed(string dataDirectory, Action exit)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "updates.json");
@@ -60,17 +64,25 @@ internal sealed partial class ServerUpdates(HttpClient client, string repository
             var info = release.RootElement;
             var tag = info.GetProperty("tag_name").GetString();
             if (info.GetProperty("draft").GetBoolean() || info.GetProperty("prerelease").GetBoolean() ||
-                tag == null || !Regex.IsMatch(tag, @"\Av[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z") ||
-                !Version.TryParse(tag[1..], out var version) || version.ToString(3) != tag[1..])
+                tag == null || !tag.StartsWith('v') || StableVersion(tag[1..]) is not { } releaseVersion)
                 return new("В релизе нет подходящей версии сервера.");
-            if (version <= Version.Parse(Current))
+            var current = Version.Parse(Current);
+            if (releaseVersion <= current)
                 return new("Установлена последняя версия сервера.");
 
-            var name = $"Cinplex-Server-{version}-win-x64.exe";
+            // При выпуске только ТВ к новому тегу приложен прежний подписанный EXE.
+            const string prefix = "Cinplex-Server-";
+            const string suffix = "-win-x64.exe";
             var assets = info.GetProperty("assets").EnumerateArray()
-                .Select(asset => asset.GetProperty("name").GetString()).ToHashSet();
-            if (!assets.Contains(name) || !assets.Contains(name + ".sig"))
-                return new("Релиз ещё не готов. Не хватает установщика или подписи.", Retry: true);
+                .Select(asset => asset.GetProperty("name").GetString())
+                .OfType<string>().Where(name => name.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+            var installers = assets.Where(name => name.EndsWith(suffix, StringComparison.Ordinal)).ToArray();
+            if (installers is not [var name] || name.Length <= prefix.Length + suffix.Length ||
+                StableVersion(name[prefix.Length..^suffix.Length]) is not { } version || version > releaseVersion ||
+                assets.Count(file => file == name + ".sig") != 1)
+                return new("Релиз ещё не готов. Проверьте установщик и подпись.", Retry: true);
+            if (version <= current)
+                return new("Установлена последняя версия сервера.");
             if (installVersion != version.ToString(3))
                 return new($"Доступна версия {version}. Во время установки сервер перезапустится.", version.ToString(3));
             if (!Playback.Idle)

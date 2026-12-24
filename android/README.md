@@ -345,6 +345,9 @@ Android подтвердите установку пультом. Если ус�
 из приложения, остаётся вручную установить подписанный APK поверх прежнего.
 
 Для тега `v1.0.0` нужен `Cinplex-TV-1.0.0.apk` с постоянной подписью.
+В [выпуске](../release/README.md) с изменениями только на сервере остаётся
+тот же APK. Версию берём из его имени. Если она уже установлена, нового
+запроса на установку не будет. Более старый клиент скачает APK по новому тегу.
 При [проверке](app/src/main/java/dev/cinplex/tv/TvRelease.kt) учитываются
 только стабильный тег из трёх чисел и вложение с ожидаемым именем, размером
 до 256 МиБ и SHA-256 из GitHub Releases. Адрес строится по тегу. Перед передачей
@@ -393,7 +396,7 @@ Android подтвердите установку пультом. Если ус�
 
 Нужны JDK 17, Android SDK Platform 37.0, Build Tools 36.0.0 и Platform Tools.
 Для Debug нужен FFmpeg с libx264 и AAC в PATH. Номер `versionName` берётся
-из [version.txt](../version.txt), `versionCode` повышается в Gradle.
+из [version.txt](../version.txt), `versionCode` повышается в Gradle для каждого нового APK.
 Задать `JAVA_HOME` и `ANDROID_HOME`
 в оболочке сборки или указать путь SDK в локальном `local.properties`.
 Папка проекта Android Studio — `android`. Gradle Wrapper загружает Gradle 9.3.1 с проверкой

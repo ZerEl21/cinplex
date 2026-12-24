@@ -23,8 +23,11 @@ private fun versionParts(version: String): List<Int> {
     return version.split('.').map { it.toInt() }
 }
 
-internal data class TvRelease(val version: String, val size: Long, val sha256: String) {
-    val url get() = "https://github.com/$REPOSITORY/releases/download/v$version/Cinplex-TV-$version.apk"
+private fun compareVersions(left: String, right: String) =
+    versionParts(left).zip(versionParts(right)) { a, b -> a - b }.firstOrNull { it != 0 } ?: 0
+
+internal data class TvRelease(val version: String, val size: Long, val sha256: String, private val tag: String) {
+    val url get() = "https://github.com/$REPOSITORY/releases/download/$tag/Cinplex-TV-$version.apk"
 
     fun accepts(packageId: String, versionName: String?, versionCode: Long, sameSigner: Boolean) =
         packageId == BuildConfig.APPLICATION_ID && versionName == version &&
@@ -36,16 +39,20 @@ internal data class TvRelease(val version: String, val size: Long, val sha256: S
             require(release.get("draft").toString() == "false" && release.get("prerelease").toString() == "false")
             val tag = release.get("tag_name").asString
             require(tag.startsWith("v"))
-            val version = tag.drop(1)
-            val delta = versionParts(version).zip(versionParts(current)) { a, b -> a - b }
-            if ((delta.firstOrNull { it != 0 } ?: 0) <= 0) return null
+            val releaseVersion = tag.drop(1)
+            if (compareVersions(releaseVersion, current) <= 0) return null
+            // В выпуске только сервера тот же APK доступен по новому тегу.
             val asset = release.getAsJsonArray("assets").single {
-                it.asJsonObject.get("name").asString == "Cinplex-TV-$version.apk"
+                val name = it.asJsonObject.get("name").asString
+                name.startsWith("Cinplex-TV-") && name.endsWith(".apk")
             }.asJsonObject
+            val version = asset.get("name").asString.removePrefix("Cinplex-TV-").removeSuffix(".apk")
+            require(compareVersions(version, releaseVersion) <= 0)
+            if (compareVersions(version, current) <= 0) return null
             val size = asset.get("size").asLong
             val digest = asset.get("digest").asString
             require(size in 1..APK_LIMIT && digest.matches(Regex("sha256:[a-f0-9]{64}")))
-            return TvRelease(version, size, digest.removePrefix("sha256:"))
+            return TvRelease(version, size, digest.removePrefix("sha256:"), tag)
         }
 
         suspend fun latest(): TvRelease? {

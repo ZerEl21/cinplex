@@ -258,7 +258,8 @@ public sealed class MovieConnectionTests
         }
         if (backup)
             await Connect(services.Backup);
-        using var queue = new MetadataQueue(index.Store, () => { }, null, services);
+        // Запрос films/42 за изображениями не относится к заполнению полей карточки.
+        using var queue = new MetadataQueue(index.Store, () => { }, null, services, loadArtwork: false);
         await queue.StartAsync(default);
         try
         {

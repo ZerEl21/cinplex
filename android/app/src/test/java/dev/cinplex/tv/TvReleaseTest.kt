@@ -38,6 +38,31 @@ class TvReleaseTest {
     }
 
     @Test
+    fun serverOnlyReleaseKeepsApkVersionUnderNewTag() {
+        val json = release("1.11.0").replace("TV-1.11.0", "TV-1.10.0")
+        assertNull(TvRelease.parse(json, "1.10.0"))
+        assertNull(TvRelease.parse(json, "1.10.1"))
+        val update = checkNotNull(TvRelease.parse(json, "1.9.9"))
+        assertEquals("1.10.0", update.version)
+        assertEquals("https://github.com/ZerEl21/cinplex/releases/download/v1.11.0/Cinplex-TV-1.10.0.apk", update.url)
+        assertTrue(update.accepts(BuildConfig.APPLICATION_ID, "1.10.0", BuildConfig.VERSION_CODE + 1L, true))
+        assertFalse(update.accepts(BuildConfig.APPLICATION_ID, "1.11.0", BuildConfig.VERSION_CODE + 1L, true))
+    }
+
+    @Test
+    fun ambiguousOrInvalidApkIsRejected() {
+        for (invalid in listOf("1.10.1", "1.09.0", "1.9.1-beta", "../1.9.1", "")) {
+            assertThrows(RuntimeException::class.java) {
+                TvRelease.parse(release().replace("TV-1.10.0", "TV-$invalid"), "1.0.0")
+            }
+        }
+        for (extra in listOf("1.10.0", "1.9.0")) {
+            val json = release().replace("Cinplex-Server-1.10.0-win-x64.exe", "Cinplex-TV-$extra.apk")
+            assertThrows(RuntimeException::class.java) { TvRelease.parse(json, "1.0.0") }
+        }
+    }
+
+    @Test
     fun malformedOrIncompleteReleaseIsRejected() {
         for (invalid in listOf(
             release("../2.1.0"), release("1.11.0-beta"), release("1.01.3"),

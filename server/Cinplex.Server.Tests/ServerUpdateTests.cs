@@ -17,6 +17,8 @@ public sealed class ServerUpdateTests
     private sealed class Releases : HttpMessageHandler
     {
         internal string Tag { get; set; } = "v" + Next;
+        internal string Installer { get; set; } = Name;
+        internal string[] Extra { get; set; } = [];
         internal bool Prerelease { get; set; }
         internal bool Draft { get; set; }
         internal bool Missing { get; set; }
@@ -48,12 +50,12 @@ public sealed class ServerUpdateTests
                         tag_name = Tag,
                         draft = Draft,
                         prerelease = Prerelease,
-                        assets = new[] { Name, Missing ? "other" : Name + ".sig" }
+                        assets = new[] { Installer, Missing ? "other" : Installer + ".sig" }.Concat(Extra)
                             .Select(name => new { name, browser_download_url = "https://other.invalid/" })
                     })
                 });
             }
-            var file = $"https://github.com/example/cinplex/releases/download/v{Next}/{Name}";
+            var file = $"https://github.com/example/cinplex/releases/download/{Tag}/{Installer}";
             Assert.IsTrue(url == file || url == file + ".sig");
             Downloads++;
             if (url == file)
@@ -209,6 +211,50 @@ public sealed class ServerUpdateTests
         Assert.AreEqual(Next, (await updates.RequestAsync("998.1.2", default)).Version);
         Assert.AreEqual(0, releases.Downloads);
         Assert.IsNull(updates.Pending);
+    }
+
+    [TestMethod]
+    public async Task TvOnlyReleaseKeepsServerNameAndSignatureUnderNewTag()
+    {
+        using var temp = new TestFolders();
+        using var key = RSA.Create(2048);
+        var releases = new Releases { Tag = "v999.2.0", Extra = ["Cinplex-TV-999.2.0.apk"] };
+        using var http = new HttpClient(releases);
+        using var updates = new ServerUpdates(http, "example/cinplex", key.ExportSubjectPublicKeyInfo(), temp.Data, () => Assert.Fail());
+        foreach (var installed in new[] { ServerUpdates.Current, "0.8.0" })
+        {
+            releases.Installer = Name.Replace(Next, installed);
+            var result = await updates.RequestAsync(Next, default);
+            Assert.IsNull(result.Version);
+            Assert.IsFalse(result.Retry);
+        }
+        releases.Installer = Name;
+        releases.Sign(key);
+        Assert.AreEqual(Next, (await updates.RequestAsync("999.2.0", default)).Version);
+        Assert.AreEqual(0, releases.Downloads);
+        Assert.IsTrue((await updates.RequestAsync(Next, default)).Installing);
+        Assert.AreEqual(2, releases.Downloads);
+    }
+
+    [TestMethod]
+    public async Task AmbiguousOrInvalidServerAssetsAreRejected()
+    {
+        using var temp = new TestFolders();
+        var releases = new Releases();
+        using var http = new HttpClient(releases);
+        using var updates = new ServerUpdates(http, "example/cinplex", [], temp.Data, () => Assert.Fail());
+        foreach (var invalid in new[] { "999.1.3", "999.01.2", "999.1.2.0", "../999.1.2", "999.1.2-beta", "" })
+        {
+            releases.Installer = Name.Replace(Next, invalid);
+            Assert.IsTrue((await updates.RequestAsync(Next, default)).Retry);
+        }
+        releases.Installer = Name;
+        foreach (var extra in new[] { Name, Name + ".sig", Name.Replace(Next, "998.1.2") })
+        {
+            releases.Extra = [extra];
+            Assert.IsTrue((await updates.RequestAsync(Next, default)).Retry);
+        }
+        Assert.AreEqual(0, releases.Downloads);
     }
 
     [TestMethod]
