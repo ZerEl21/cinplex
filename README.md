@@ -82,5 +82,6 @@ Set-Location android
 - ExoplayerHdrUtils и libdovi — [уведомления в приложении](android/app/src/main/assets/licenses/dolby-vision.txt).
 - Логотип TMDB и данные поставщиков не входят в лицензию Cinplex.
   [Условия использования TMDB](https://developer.themoviedb.org/docs/faq).
-- FFmpeg и ffprobe не включены в репозиторий. Перед распространением
-  сборки сервера с ffprobe проверьте [условия поставки](server/README.md#автономная-сборка-с-ffprobe).
+- Установщик сервера включает отдельный [ffprobe из FFmpeg](server/README.md#автономная-сборка-с-ffprobe)
+  под LGPL 2.1 или более поздней версии. Исходники с инструкциями для пересборки
+  поставляются отдельным архивом рядом с установщиком. [Уведомления](server/ffprobe/NOTICE.txt).

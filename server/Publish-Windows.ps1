@@ -1,38 +1,52 @@
-# Local win-x64 build with the static Gyan Essentials distribution.
+#Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [string] $FfmpegRoot,
-    [string] $Output = 'temp\win-x64-stage4-5',
-    [switch] $ForInstaller
+    [Parameter(Mandatory)] [string] $ProbeRoot,
+    [Parameter(Mandatory)] [string] $Output,
+    [string] $ReleaseDirectory
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $FfmpegRoot) {
-    $installed = (Get-Command ffprobe.exe -CommandType Application | Select-Object -First 1).Source
-    $FfmpegRoot = Split-Path -Parent (Split-Path -Parent $installed)
+$Output = [IO.Path]::GetFullPath($Output, $PWD.Path)
+if ($ReleaseDirectory) { $ReleaseDirectory = [IO.Path]::GetFullPath($ReleaseDirectory, $PWD.Path) }
+if (Test-Path -LiteralPath (Join-Path $Output 'tools')) {
+    throw 'Choose a new output directory to avoid mixing tools from different builds.'
 }
-$probe = Get-Item -LiteralPath (Join-Path $FfmpegRoot 'bin\ffprobe.exe')
-$license = Get-Item -LiteralPath (Join-Path $FfmpegRoot 'LICENSE')
-$readme = Get-Item -LiteralPath (Join-Path $FfmpegRoot 'README.txt')
-$version = (& $probe.FullName -version)[0]
-if ($LASTEXITCODE -ne 0 -or $version -notmatch 'essentials_build-www\.gyan\.dev') {
-    throw 'Expected a static ffprobe from Gyan Essentials.'
+
+# Для выпуска доверяем только суммам проверенного комплекта из репозитория.
+# В локальной сборке можно проверить свою пересобранную версию до её приёмки.
+$manifest = if ($ReleaseDirectory) { "$PSScriptRoot\ffprobe\bundle.sha256" } else { Join-Path $ProbeRoot 'bundle.sha256' }
+$files = foreach ($line in Get-Content -LiteralPath $manifest) {
+    if ($line -notmatch '^([A-Fa-f0-9]{64})  (tools/(?:licenses/)?[\w-]+(?:\.[\w-]+)+|ffprobe-9\.1-sources\.zip)$') {
+        throw 'Invalid ffprobe manifest.'
+    }
+    $sha, $name = $Matches[1], $Matches[2]
+    $path = Join-Path $ProbeRoot $name
+    if ((Get-FileHash -LiteralPath $path).Hash -ne $sha) { throw "ffprobe checksum mismatch: $name" }
+    [pscustomobject]@{ Name = $name; Path = $path; Hash = $sha }
+}
+foreach ($required in 'tools/ffprobe.exe', 'tools/NOTICE.txt', 'tools/licenses/FFmpeg-LGPL-2.1.txt', 'ffprobe-9.1-sources.zip') {
+    if ($required -notin $files.Name) { throw "Missing ffprobe component: $required" }
 }
 
 $options = @()
-if ($ForInstaller) {
+if ($ReleaseDirectory) {
     $options = @('-p:DebugType=None', '-p:DebugSymbols=false', '-p:IncludeSourceRevisionInInformationalVersion=false',
         '-p:PublishRepositoryUrl=false', '-p:ContinuousIntegrationBuild=true')
 }
 dotnet publish "$PSScriptRoot\Cinplex.Server" -c Release -r win-x64 --self-contained true -o $Output @options
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
 
-$tools = New-Item -ItemType Directory -Force -Path (Join-Path $Output 'tools')
-Copy-Item -LiteralPath $probe.FullName, $license.FullName, $readme.FullName -Destination $tools.FullName
-$binary = Join-Path $tools.FullName 'ffprobe.exe'
-$sha = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
-if ($sha -ne (Get-FileHash -LiteralPath $probe.FullName -Algorithm SHA256).Hash) {
-    throw 'ffprobe checksum mismatch.'
+foreach ($file in $files) {
+    if ($file.Name.StartsWith('tools/')) {
+        $target = Join-Path $Output $file.Name
+    } elseif ($ReleaseDirectory) {
+        $target = Join-Path $ReleaseDirectory $file.Name
+    } else {
+        continue
+    }
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+    Copy-Item -LiteralPath $file.Path -Destination $target
+    if ((Get-FileHash -LiteralPath $target).Hash -ne $file.Hash) { throw "Copy failed: $($file.Name)" }
 }
-@($version, "SHA256 $sha") | Set-Content -LiteralPath (Join-Path $tools.FullName 'ffprobe-version.txt') -Encoding ascii
-Write-Output "$version ($sha)"
+Get-Content -LiteralPath (Join-Path $Output 'tools\ffprobe-version.txt') -TotalCount 1

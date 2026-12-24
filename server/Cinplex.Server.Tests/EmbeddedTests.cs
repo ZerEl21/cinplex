@@ -22,10 +22,8 @@ public sealed class EmbeddedTests
 
         internal Tools()
         {
-            var path = Ffprobe.Find(AppContext.BaseDirectory, Environment.GetEnvironmentVariable("PATH"));
-            ffmpeg = Path.Combine(Path.GetDirectoryName(path) ?? "", "ffmpeg.exe");
-            if (path == null || !File.Exists(ffmpeg))
-                Assert.Inconclusive("Для проверки вложений нужны ffmpeg и ffprobe.");
+            var (path, encoder) = FfprobeTests.TestTools();
+            ffmpeg = encoder;
             probe = new Ffprobe(path, TimeSpan.FromSeconds(15));
         }
 

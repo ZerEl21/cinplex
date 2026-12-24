@@ -171,14 +171,26 @@ public sealed class FfprobeTests
         Assert.AreEqual(ProbeIssue.MissingTool, (await probe.AnalyzeAsync("test.mkv", 1, CancellationToken.None)).Issue);
     }
 
+    internal static (string Probe, string Encoder) TestTools()
+    {
+        var installed = Ffprobe.Find(AppContext.BaseDirectory, Environment.GetEnvironmentVariable("PATH"));
+        var ffmpeg = Path.Combine(Path.GetDirectoryName(installed) ?? "", "ffmpeg.exe");
+        // Генератор образцов остаётся на машине разработчика. В комплекте сервера его нет.
+        if (Environment.GetEnvironmentVariable("CINPLEX_TEST_FFPROBE") is { Length: > 0 } candidate)
+        {
+            Assert.IsTrue(Path.IsPathFullyQualified(candidate) && File.Exists(candidate), "Не найден тестируемый ffprobe.");
+            Assert.IsTrue(installed != null && File.Exists(ffmpeg), "Не найден генератор образцов.");
+            return (candidate, ffmpeg);
+        }
+        if (installed is null || !File.Exists(ffmpeg))
+            Assert.Inconclusive("Для интеграционного теста нужны ffmpeg и ffprobe в одной папке.");
+        return (installed, ffmpeg);
+    }
+
     [TestMethod]
     public async Task InstalledToolsReadSyntheticMkvWithoutChangingItAndStopOnTimeout()
     {
-        var executable = Ffprobe.Find(AppContext.BaseDirectory, Environment.GetEnvironmentVariable("PATH"));
-        var ffmpeg = Path.Combine(Path.GetDirectoryName(executable) ?? "", "ffmpeg.exe");
-        if (executable is null || !File.Exists(ffmpeg))
-            Assert.Inconclusive("Для интеграционного теста нужны ffmpeg и ffprobe в одной папке.");
-
+        var (executable, ffmpeg) = TestTools();
         using var temp = new TestFolders();
         var path = Path.Combine(temp.Create("Кино"), "Тест & фильм.mkv");
         using var encoder = Process.Start(new ProcessStartInfo(ffmpeg)

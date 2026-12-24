@@ -8,6 +8,12 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args is ["--compare-probes", var originalProbe, var candidateProbe, var folder])
+{
+    Environment.ExitCode = await ProbeCheck.Run(originalProbe, candidateProbe, folder);
+    return;
+}
+
 var work = Directory.CreateTempSubdirectory("Cinplex-MKV-");
 try
 {

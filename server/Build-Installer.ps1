@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)] [string] $Output,
     [string] $Compiler = 'ISCC.exe',
-    [string] $FfmpegRoot,
+    [Parameter(Mandatory)] [string] $ProbeRoot,
     [ValidatePattern('^[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$')]
     [string] $Repository = 'ZerEl21/cinplex',
     [string] $KeyFile = (Join-Path $env:LOCALAPPDATA 'CinplexPublisher\update-key.dpapi')
@@ -21,7 +21,7 @@ if (!(Test-Path -LiteralPath $KeyFile -PathType Leaf)) {
     throw 'Signing key missing. Restore the original key. For the very first release only, use New-UpdateKey.ps1.'
 }
 [void][IO.Directory]::CreateDirectory($release)
-& "$PSScriptRoot\Publish-Windows.ps1" -Output $payload -FfmpegRoot $FfmpegRoot -ForInstaller
+& "$PSScriptRoot\Publish-Windows.ps1" -Output $payload -ProbeRoot $ProbeRoot -ReleaseDirectory $release
 $files = Get-ChildItem -LiteralPath $payload -File -Recurse
 if ($files | Where-Object { $_.Name -match '\.(pdb|dpapi|jks|keystore|p12|key|pem|pfx|log|db|sqlite|sqlite3|local\.json)$' }) {
     throw 'Unexpected private or debug files in the server payload.'
@@ -35,9 +35,9 @@ try {
         $length = 0
         $rsa.ImportPkcs8PrivateKey($secret, [ref]$length)
     } finally { [Array]::Clear($secret, 0, $secret.Length) }
-    @{
-        repository = $Repository
+    [ordered]@{
         publicKey = [Convert]::ToBase64String($rsa.ExportSubjectPublicKeyInfo())
+        repository = $Repository
     } | ConvertTo-Json | Set-Content -LiteralPath "$payload\updates.json" -Encoding utf8NoBOM
 
     & $compilerPath /Qp "/DPayload=$payload" "/DReleaseVersion=$version" "/O$release" "$PSScriptRoot\Cinplex.iss"

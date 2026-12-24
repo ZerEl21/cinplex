@@ -1,0 +1,15 @@
+Cinplex Server использует отдельную программу ffprobe из проекта FFmpeg.
+FFmpeg 9.1 © FFmpeg developers, https://ffmpeg.org
+GNU Lesser General Public License, версия 2.1 или более поздняя.
+Программа поставляется без гарантий. Текст лицензии в licenses/FFmpeg-LGPL-2.1.txt.
+
+Дополнительные библиотеки в ffprobe.exe
+  dav1d 1.5.5 (VideoLAN) — licenses/dav1d.txt, licenses/dav1d-PATENTS.txt
+  zlib 1.4 — licenses/zlib.txt
+  bzip2 1.0.8 — licenses/bzip2.txt
+Дополнительные уведомления из исходных файлов — licenses/notices.txt.
+
+В выпуске Cinplex Server рядом с установщиком доступен ffprobe-9.1-sources.zip.
+В нём исходные архивы, их SHA-256 и скрипты для самостоятельной сборки и
+замены ffprobe, в том числе с изменёнными библиотеками. Исходный код
+Cinplex распространяется отдельно под лицензией MIT.
