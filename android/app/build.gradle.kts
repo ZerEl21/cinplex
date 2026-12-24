@@ -76,7 +76,7 @@ android {
         applicationId = "dev.cinplex.tv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
+        versionCode = 4
         versionName = cinplexVersion
         buildConfigField("String", "BUILD_STAMP", "\"${Instant.now().toEpochMilli()}\"")
         buildConfigField("int", "SEEK_BUFFER_MS", seekBufferMs.toString())

@@ -14,7 +14,7 @@ internal static class LocalServer
     public static WebApplication Build(string dataDirectory, PickFolder pickFolder, IVideoProbe? probe = null,
         ScanTiming? timing = null, IMetadataProvider? metadata = null,
         Func<FolderStore, MovieConnections>? connections = null, HomeRuntime? home = null,
-        ServerUpdates? updates = null)
+        ServerUpdates? updates = null, bool development = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -29,8 +29,10 @@ internal static class LocalServer
         if (home != null)
         {
             builder.Services.AddSingleton(home);
-            builder.Services.Configure<SocketTransportOptions>(options =>
-                options.CreateBoundListenSocket = HomeListener.PanelSocket);
+            // Старая вкладка рабочей панели не должна перейти на тестовый сервер.
+            if (!development)
+                builder.Services.Configure<SocketTransportOptions>(options =>
+                    options.CreateBoundListenSocket = HomeListener.PanelSocket);
         }
         builder.Logging.ClearProviders();
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
@@ -38,7 +40,7 @@ internal static class LocalServer
         if (updates != null)
             builder.Services.AddSingleton(updates);
         builder.Services.AddSingleton(updates?.Playback ?? new PlaybackGuard());
-        builder.Services.AddSingleton(new FolderStore(dataDirectory));
+        builder.Services.AddSingleton(new FolderStore(dataDirectory) { Development = development });
         builder.Services.AddSingleton<LibraryStore>();
         builder.Services.AddSingleton<HomeNetwork>();
         builder.Services.AddHostedService(provider => provider.GetRequiredService<HomeNetwork>().Reports);

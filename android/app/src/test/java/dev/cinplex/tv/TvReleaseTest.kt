@@ -1,5 +1,6 @@
 package dev.cinplex.tv
 
+import android.content.pm.PackageInstaller
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,6 +16,16 @@ class TvReleaseTest {
           {"name":"Cinplex-TV-$version.apk","size":1000,"digest":"sha256:$hash",
            "browser_download_url":"https://other.invalid/app.apk"}]}
     """.trimIndent()
+
+    @Test
+    fun cancelledInstallationIsNotADownloadError() {
+        val cancelled = installResult(PackageInstaller.STATUS_FAILURE_ABORTED)
+        assertEquals(InstallResult.CANCELLED, cancelled)
+        assertEquals("Установка отменена.", cancelled.message)
+        assertEquals(InstallResult.INSTALLED, installResult(PackageInstaller.STATUS_SUCCESS))
+        assertEquals(InstallResult.FAILED, installResult(PackageInstaller.STATUS_FAILURE_BLOCKED))
+        assertEquals(InstallResult.FAILED, installResult(PackageInstaller.STATUS_FAILURE_INVALID))
+    }
 
     @Test
     fun firstDayAndDelayAcrossRestarts() {

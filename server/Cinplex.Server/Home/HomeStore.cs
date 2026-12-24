@@ -16,7 +16,7 @@ internal sealed class HomeStore(FolderStore folders)
         command.CommandText = "SELECT enabled, adapter FROM home_settings WHERE id = 1";
         using var reader = command.ExecuteReader();
         if (!reader.Read())
-            return (true, Guid.Empty);
+            return (!folders.Development, Guid.Empty);
         return (reader.GetBoolean(0), Guid.TryParse(reader.GetString(1), out var adapter) ? adapter : Guid.Empty);
     }
 

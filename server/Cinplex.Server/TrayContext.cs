@@ -6,15 +6,17 @@ namespace Cinplex.Server;
 
 public delegate Task<string?> PickFolder(CancellationToken cancellationToken);
 
-internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
+internal sealed class TrayContext(Action<string> openPanel, bool development = false) : ApplicationContext
 {
+    internal bool Development { get; } = development;
+    private string Caption => Development ? "Cinplex · Разработка" : "Cinplex Server";
     internal ContextMenuStrip Menu { get; } = new();
     private readonly NotifyIcon tray = new();
     internal string StatusText => tray.Text;
     private Form? pickerOwner;
     private readonly System.Windows.Forms.Timer tvTimer = new() { Interval = 750 };
 
-    public TrayContext() : this(OpenPanel) { }
+    public TrayContext(bool development) : this(OpenPanel, development) { }
 
     internal Task<bool> ConfirmUpdateAsync(string version, CancellationToken token) =>
         Menu.InvokeAsync(() =>
@@ -38,11 +40,11 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
     {
         // Создаём дескриптор в потоке трея до первого InvokeAsync из Razor Pages.
         _ = Menu.Handle;
-        Menu.Items.Add("Открыть Cinplex", null, (_, _) => openPanel(url));
+        Menu.Items.Add(Development ? "Открыть Cinplex · Разработка" : "Открыть Cinplex", null, (_, _) => openPanel(url));
         Menu.Items.Add(new ToolStripSeparator());
         Menu.Items.Add("Выход", null, (_, _) => ExitThread());
         tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
-        tray.Text = "Cinplex Server";
+        tray.Text = Caption;
         tray.ContextMenuStrip = Menu;
         tray.Visible = true;
         tray.MouseClick += (_, e) =>
@@ -71,11 +73,11 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
             if (busy || shown == status)
                 return;
             shown = status;
-            tray.Text = "Cinplex Server\n" + status.Text;
+            tray.Text = Caption + "\n" + status.Text;
             if (status.Action == TvAction.None || !offered.Add(status.Action))
                 return;
             if (status.Action == TvAction.Private)
-                tray.ShowBalloonTip(6000, "Cinplex Server", status.Text + " Нажмите для подробностей.", ToolTipIcon.Info);
+                tray.ShowBalloonTip(6000, Caption, status.Text + " Нажмите для подробностей.", ToolTipIcon.Info);
             else
                 await Handle(status);
         };
@@ -122,13 +124,13 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
                 var accepted = await TvFirewall.RequestAsync(argument);
                 home.Recheck();
                 if (!accepted && !Menu.IsDisposed)
-                    tray.ShowBalloonTip(6000, "Cinplex Server",
+                    tray.ShowBalloonTip(6000, Caption,
                         "Разрешение не получено. Повторите в настройках домашней сети.", ToolTipIcon.Info);
             }
             finally { busy = false; }
         }
 
-        static bool Ask(string text) => MessageBox.Show(text, "Cinplex Server",
+        bool Ask(string text) => MessageBox.Show(text, Caption,
             MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
@@ -145,7 +147,7 @@ internal sealed class TrayContext(Action<string> openPanel) : ApplicationContext
             // чтобы его можно было найти, даже если браузер сохранил фокус.
             using var owner = new Form
             {
-                Text = "Cinplex Server",
+                Text = Caption,
                 Icon = tray.Icon,
                 FormBorderStyle = FormBorderStyle.None,
                 StartPosition = FormStartPosition.CenterScreen,

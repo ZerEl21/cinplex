@@ -81,8 +81,7 @@ internal fun TvUpdates(open: Boolean, automatic: Boolean = true, close: () -> Un
         message = "Загружаем и проверяем обновление…"
         job = scope.launch {
             try {
-                release.install(context, lifecycle, auto)
-                message = "Обновление установлено."
+                message = release.install(context, lifecycle, auto).message
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -8,6 +8,7 @@ public sealed class FolderStore
 {
     private readonly string connectionString;
     private readonly string dataDirectory;
+    internal bool Development { get; init; }
     internal string ReportsDirectory => Path.Combine(dataDirectory, "Reports");
     internal PosterCache Posters { get; }
     internal ArtworkCache Artwork { get; }

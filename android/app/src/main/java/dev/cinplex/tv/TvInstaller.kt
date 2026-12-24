@@ -71,8 +71,20 @@ private suspend fun TvRelease.write(context: Context, installer: PackageInstalle
     }
 }
 
+internal enum class InstallResult(val message: String) {
+    INSTALLED("Обновление установлено."),
+    CANCELLED("Установка отменена."),
+    FAILED("Android не установил обновление. Попробуйте ещё раз.")
+}
+
+internal fun installResult(status: Int) = when (status) {
+    PackageInstaller.STATUS_SUCCESS -> InstallResult.INSTALLED
+    PackageInstaller.STATUS_FAILURE_ABORTED -> InstallResult.CANCELLED
+    else -> InstallResult.FAILED
+}
+
 // Вызывается из видимого меню. При уходе в плеер композиция исчезает и отменяет работу.
-internal suspend fun TvRelease.install(context: Context, lifecycle: Lifecycle, automatic: Boolean) {
+internal suspend fun TvRelease.install(context: Context, lifecycle: Lifecycle, automatic: Boolean): InstallResult {
     check(UpdateReceiver.results == null)
     val installer = context.packageManager.packageInstaller
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -96,24 +108,21 @@ internal suspend fun TvRelease.install(context: Context, lifecycle: Lifecycle, a
         val target = Intent(context, UpdateReceiver::class.java).setPackage(context.packageName)
         val callback = PendingIntent.getBroadcast(context, id, target, PendingIntent.FLAG_UPDATE_CURRENT or mutable)
         installer.openSession(id).use { it.commit(callback.intentSender) }
-        withTimeoutOrNull(5 * 60_000L) {
+        val result = withTimeoutOrNull(5 * 60_000L) {
             for (event in results) {
-                when (event.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
-                    PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                        val prompt = IntentCompat.getParcelableExtra(event, Intent.EXTRA_INTENT, Intent::class.java)
-                            ?: throw IOException()
-                        lifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
-                        context.startActivity(prompt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                    PackageInstaller.STATUS_SUCCESS -> {
-                        success = true
-                        break
-                    }
-                    else -> throw IOException()
+                val status = event.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    return@withTimeoutOrNull installResult(status)
                 }
+                val prompt = IntentCompat.getParcelableExtra(event, Intent.EXTRA_INTENT, Intent::class.java)
+                    ?: throw IOException()
+                lifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+                context.startActivity(prompt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-        }
-        if (!success) throw IOException()
+            null
+        } ?: throw IOException()
+        success = result == InstallResult.INSTALLED
+        return result
     } finally {
         UpdateReceiver.activeId = -1
         UpdateReceiver.results = null

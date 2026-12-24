@@ -25,19 +25,18 @@ internal static class Program
         {
             if (args is ["--startup"])
                 return;
-            MessageBox.Show("Сервер уже запущен. Откройте его через значок в области уведомлений.",
+            MessageBox.Show("Cinplex уже запущен. Для смены версии выберите «Выход» в меню значка в трее и повторите запуск.",
                 "Cinplex Server", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
         try
         {
-            using var tray = new TrayContext();
-            var dataDirectory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cinplex");
-            using var updates = ServerUpdates.Installed(dataDirectory,
-                () => tray.Menu.BeginInvoke(() => tray.ExitThread()));
-            Run(dataDirectory, tray, HomeRuntime.Windows, updates, args is ["--open-panel"]);
+            var profile = ServerProfile.Resolve(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppContext.BaseDirectory);
+            using var tray = new TrayContext(profile.Development);
+            using var updates = profile.Updates(() => tray.Menu.BeginInvoke(() => tray.ExitThread()));
+            Run(profile.DataDirectory, tray, HomeRuntime.Windows, updates, args is ["--open-panel"]);
             if (updates?.Pending is { } installer)
             {
                 updates.Backup();
@@ -61,7 +60,8 @@ internal static class Program
     internal static void Run(string dataDirectory, TrayContext tray, HomeRuntime? home = null,
         ServerUpdates? updates = null, bool openPanel = false)
     {
-        using var server = LocalServer.Build(dataDirectory, tray.PickFolderAsync, home: home, updates: updates);
+        using var server = LocalServer.Build(dataDirectory, tray.PickFolderAsync, home: home, updates: updates,
+            development: tray.Development);
         server.StartAsync().GetAwaiter().GetResult();
         using var stopping = new CancellationTokenSource();
         Task? schedule = null;

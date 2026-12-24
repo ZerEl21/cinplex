@@ -1,4 +1,5 @@
 @inject Cinplex.Server.Home.HomeNetwork Home
+@inject Cinplex.Server.Sources.FolderStore Folders
 @{
     var status = PanelTvStatus.Read(Home);
 }
@@ -7,7 +8,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>@ViewData["Title"] · Cinplex Server</title>
+    <title>@(Folders.Development ? "Разработка · " : "")@ViewData["Title"] · Cinplex Server</title>
     <link rel="icon" href="/mark.svg">
     <link rel="stylesheet" href="/panel.css">
     <script defer src="/panel.js"></script>
@@ -25,6 +26,10 @@
         <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     </svg>
     <header>
+        @if (Folders.Development)
+        {
+            <div class="development">Режим разработки · Отдельная медиатека</div>
+        }
         <div class="wrap bar">
             <div class="brand"><img src="/brand.svg" width="128" height="22" alt="Cinplex"><span>Server</span></div>
             <nav class="tabs" aria-label="Разделы">

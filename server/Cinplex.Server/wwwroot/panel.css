@@ -31,6 +31,13 @@ svg {
 }
 .bar, .intro, .heading { justify-content: space-between; }
 .bar { min-height: 76px; }
+.development {
+    background: #38285b;
+    color: #eee5ff;
+    font-size: 14px;
+    text-align: center;
+    padding: 6px 12px;
+}
 .brand { gap: 12px; }
 .brand span { color: #c5c1d7; font-weight: 500; font-size: 15px; }
 .bar .network { padding-right: 0; gap: 8px; }
