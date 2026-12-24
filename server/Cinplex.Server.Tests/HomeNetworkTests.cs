@@ -34,11 +34,11 @@ public sealed class HomeNetworkTests
 
     private FolderStore Folders => panel.Services.GetRequiredService<FolderStore>();
 
-    private async Task StartAutomatic(Func<NetworkSnapshot> snapshot)
+    private async Task StartAutomatic(Func<NetworkSnapshot> snapshot, Func<FirewallState>? firewall = null)
     {
         await panel.DisposeAsync();
         panel = LocalServer.Build(temp.Data, _ => throw new InvalidOperationException(),
-            home: new HomeRuntime(snapshot, () => FirewallState.Allowed));
+            home: new HomeRuntime(snapshot, firewall ?? (() => FirewallState.Allowed)));
         home = panel.Services.GetRequiredService<HomeNetwork>();
         await panel.StartAsync();
         owner.BaseAddress = new Uri(panel.Urls.Single());
@@ -91,6 +91,67 @@ public sealed class HomeNetworkTests
             ["device"] = device.ToString()
         }));
         return result.StatusCode;
+    }
+
+    [TestMethod]
+    public async Task FirstTvInvitationStartsOnlyFromThePanel()
+    {
+        await StartAutomatic(() => new([new(binding, "Wi-Fi", "Тест")]));
+        Assert.IsNotNull(home.Address);
+        Assert.IsEmpty(home.Access.Devices);
+        Assert.AreEqual(TvAction.None, home.Status.Action);
+        Assert.Contains("Добавить устройство", WebUtility.HtmlDecode(await owner.GetStringAsync("/devices")));
+        Assert.IsNull(home.Access.Current);
+
+        Assert.AreEqual(HttpStatusCode.Found, await Post("invite"));
+        var invitation = home.Access.Current;
+        Assert.IsNotNull(invitation);
+        Assert.AreEqual(HttpStatusCode.Found, await Post("cancel", invitation.Id));
+        await home.RefreshAsync(default);
+        Assert.IsNull(home.Access.Current);
+        Assert.AreEqual(TvAction.None, home.Status.Action);
+    }
+
+    [TestMethod]
+    public async Task FirewallRequestWaitsForPrivateNetworkAndRetriesOnlyFromPanel()
+    {
+        NetworkSnapshot snapshot = new([]);
+        var permission = FirewallState.NeedsPermission;
+        await StartAutomatic(() => snapshot, () => permission);
+        var prompts = new List<TvStatus>();
+        home.RequestPermission = prompts.Add;
+        snapshot = new([], true, new NetworkProfile(Guid.NewGuid(), "Тест", NetworkCategory.Public));
+        await home.RefreshAsync(default);
+        Assert.AreEqual(TvAction.Private, home.Status.Action);
+        Assert.IsEmpty(prompts);
+
+        snapshot = new([new(binding, "Wi-Fi", "Тест")]);
+        permission = FirewallState.Blocked;
+        home.Recheck();
+        await home.RefreshAsync(default);
+        Assert.IsEmpty(prompts);
+        Assert.AreEqual(HttpStatusCode.BadRequest, await Post("firewall"));
+        permission = FirewallState.NeedsPermission;
+        home.Recheck();
+        await home.RefreshAsync(default);
+        Assert.AreEqual(TvAction.Firewall, prompts.Single().Action);
+        Assert.IsNull(home.Address);
+        Assert.Contains("Повторить запрос разрешения", WebUtility.HtmlDecode(await owner.GetStringAsync("/devices")));
+
+        await home.DisableAsync();
+        Assert.IsTrue(await home.StartAutomaticAsync());
+        await home.RefreshAsync(default);
+        Assert.HasCount(1, prompts);
+        Assert.AreEqual(HttpStatusCode.Found, await Post("firewall"));
+        Assert.HasCount(2, prompts);
+        permission = FirewallState.Allowed;
+        home.Recheck();
+        await home.RefreshAsync(default);
+        Assert.IsNotNull(home.Address);
+        Assert.IsNull(home.Access.Current);
+        Assert.AreEqual(TvAction.None, home.Status.Action);
+        Assert.AreEqual(HttpStatusCode.BadRequest, await Post("firewall"));
+        Assert.HasCount(2, prompts);
     }
 
     [TestMethod]

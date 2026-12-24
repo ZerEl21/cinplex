@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Cinplex.Server.Metadata;
 
 internal sealed record MetadataJob(long Title, long Generation, string Run, long Configuration,
-    int Failures, MetadataRequest Request);
+    int Failures, MetadataRequest Request, bool Manual = false);
 
 internal sealed record MetadataSnapshot(string Provider, string Kind, DateTime FetchedUtc, MatchedTitle Fields);
 
@@ -40,6 +40,7 @@ internal sealed partial class MetadataStore
         FROM metadata_jobs j JOIN metadata_inputs i ON i.title_id = j.title_id
         WHERE j.provider = $provider AND j.kind = 'Title' AND j.season = -1
           AND j.next_attempt_utc <= $now AND i.active AND i.dirty = 0 AND i.rules_version = $rules
+          AND NOT EXISTS (SELECT 1 FROM metadata_refresh r WHERE r.title_id = j.title_id AND r.state = 'Queued')
 
         """;
 
@@ -55,13 +56,13 @@ internal sealed partial class MetadataStore
                 AND p.provider IN ($tmdb, $pk, $ku) AND p.provider <> j.provider
                 AND (
                     ((p.reason IN ('Conflict', 'Confirmation') OR (p.reason = 'Ambiguous' AND (p.candidates IS NULL OR j.provider = $tmdb)))
-                        AND NOT EXISTS (SELECT 1 FROM metadata_links k WHERE k.title_id = j.title_id))
+                        AND (j.manual OR NOT EXISTS (SELECT 1 FROM metadata_links k WHERE k.title_id = j.title_id)))
                     OR (p.next_attempt_utc <= $now AND (
                         (p.provider = $tmdb AND $tmdbAvailable > 0) OR
                         (p.provider = $pk AND j.provider = $ku AND $pkAvailable > 0 AND
                             ($pkAvailable = 2 OR p.priority = 1 OR p.title_id = $opened))))
                 ))
-          AND NOT EXISTS (
+          AND (j.manual OR NOT EXISTS (
               SELECT 1 FROM metadata_links l JOIN metadata_snapshots s
                 ON s.provider = l.provider AND s.external_id = l.external_id AND s.id_namespace = l.id_namespace
                 AND s.object_type = l.object_type AND s.role = 'Title' AND s.language = l.language
@@ -71,14 +72,14 @@ internal sealed partial class MetadataStore
                 -- основной каталог с порядком серий при обновлении TMDB.
                 AND (l.object_type <> 'Series' OR EXISTS (
                     SELECT 1 FROM metadata_series r WHERE r.title_id = l.title_id AND r.provider = l.provider))
-              AND s.name IS NOT NULL)
+              AND s.name IS NOT NULL))
 
         """;
 
     // Внешний справочник разрешён только после обычного промаха каждого
     // включённого API. Отказ сети, конфликт и неоднозначность сюда не попадают.
     private const string TranslationDue = """
-          AND NOT EXISTS (SELECT 1 FROM metadata_links l WHERE l.title_id = j.title_id)
+          AND (j.manual OR NOT EXISTS (SELECT 1 FROM metadata_links l WHERE l.title_id = j.title_id))
           AND EXISTS (SELECT 1 FROM metadata_connections WHERE enabled AND provider IN ($pk, $ku, $tmdb))
           AND NOT EXISTS (
               SELECT 1 FROM metadata_connections c WHERE c.enabled AND c.provider IN ($pk, $ku, $tmdb)
@@ -113,12 +114,13 @@ internal sealed partial class MetadataStore
 
         using var transaction = db.BeginTransaction();
         command.Transaction = transaction;
-        command.CommandText = "SELECT i.generation, i.fingerprint, j.failures, j.priority " + due + "AND j.title_id = $id";
+        command.CommandText = "SELECT i.generation, i.fingerprint, j.failures, j.priority, j.manual " + due + "AND j.title_id = $id";
         command.Parameters.AddWithValue("$id", title);
         long generation;
         string hash;
         int failures;
         bool priority;
+        bool manual;
         using (var row = command.ExecuteReader())
         {
             if (!row.Read())
@@ -127,6 +129,7 @@ internal sealed partial class MetadataStore
             hash = row.GetString(1);
             failures = row.GetInt32(2);
             priority = row.GetBoolean(3) || opened == title;
+            manual = row.GetBoolean(4);
         }
         var input = ReadInput(command, title);
         if (input == null || input.Fingerprint != hash)
@@ -136,13 +139,15 @@ internal sealed partial class MetadataStore
             transaction.Commit();
             return null;
         }
-        var (known, snapshot) = ReadLink(command, title, now);
+        // Прошлые ID и валидаторы продолжают обслуживать просмотр,
+        // но не направляют новый поиск к прежнему результату.
+        var (known, snapshot) = manual ? default : ReadLink(command, title, now);
         string? imdb = snapshot?.Fields.Imdb;
         string? tmdb = snapshot?.Fields.Tmdb;
         string? original = null;
         long[]? candidates = null;
         MovieTranslation? translation = null;
-        if (movies != null && !translating)
+        if (movies != null && !translating && !manual)
         {
             foreach (var source in movies.Providers)
             {
@@ -158,31 +163,32 @@ internal sealed partial class MetadataStore
                 if (other.Snapshot?.Fields is { Imdb: not null } fields)
                     original ??= fields.OriginalName;
             }
-            if (known == null && provider != TmdbLookup.Source)
-            {
-                Prepare(command, """
-                    SELECT candidates FROM metadata_jobs WHERE title_id = $id AND provider = $peer
-                      AND kind = 'Title' AND season = -1 AND reason = 'Ambiguous'
-                    """, ("$id", title), ("$peer", peer));
-                if (command.ExecuteScalar() is string ids)
-                    candidates = JsonSerializer.Deserialize<long[]>(ids);
-            }
-            if (known != null || movies.Translations.Revision.HasValue)
-            {
-                Prepare(command, """
-                    SELECT translation FROM metadata_jobs WHERE title_id = $id AND provider = $source
-                      AND kind = 'Title' AND season = -1 AND status = 'Ready'
-                    """, ("$id", title), ("$source", TranslationLookup.Source));
-                if (command.ExecuteScalar() is string data)
-                    translation = JsonSerializer.Deserialize<MovieTranslation>(data);
-            }
+        }
+        if (movies != null && !translating && known == null && provider != TmdbLookup.Source)
+        {
+            Prepare(command, """
+                SELECT candidates FROM metadata_jobs WHERE title_id = $id AND provider = $peer
+                  AND kind = 'Title' AND season = -1 AND reason = 'Ambiguous'
+                """, ("$id", title), ("$peer", peer));
+            if (command.ExecuteScalar() is string ids)
+                candidates = JsonSerializer.Deserialize<long[]>(ids);
+        }
+        if (movies != null && !translating && (known != null || movies.Translations.Revision.HasValue))
+        {
+            Prepare(command, """
+                SELECT translation FROM metadata_jobs WHERE title_id = $id AND provider = $source
+                  AND kind = 'Title' AND season = -1 AND status = 'Ready'
+                """, ("$id", title), ("$source", TranslationLookup.Source));
+            if (command.ExecuteScalar() is string data)
+                translation = JsonSerializer.Deserialize<MovieTranslation>(data);
         }
         var request = new MetadataRequest(input.Query, known, snapshot?.Fields.ETag, snapshot?.Fields.LastModifiedUtc,
             imdb, candidates, priority, configuration, translation, tmdb, original, snapshot?.Fields);
         if (movies != null && input.Query.Kind == "Series")
         {
             var files = ReadFiles(command, title);
-            request = request with { Series = new(files.Select(f => f.File).ToArray(), ReadSeries(command, title, provider)) };
+            request = request with { Series = new(files.Select(f => f.File).ToArray(),
+                manual ? null : ReadSeries(command, title, provider)) };
         }
 
         var run = Guid.NewGuid().ToString("N");
@@ -192,7 +198,7 @@ internal sealed partial class MetadataStore
             WHERE title_id = $id AND provider = $provider AND kind = 'Title' AND season = -1
             """, ("$run", run), ("$now", now.Ticks), ("$id", title), ("$provider", provider));
         transaction.Commit();
-        return new(title, generation, run, configuration, failures, request);
+        return new(title, generation, run, configuration, failures, request, manual);
     }
 
     internal bool IsCurrent(MetadataJob job)
@@ -291,10 +297,12 @@ internal sealed partial class MetadataStore
                     AND s.role = 'Title' AND s.language = l.language AND (s.expires_utc IS NULL OR s.expires_utc > $now)
                 WHERE l.object_type = $kind AND i.active AND i.dirty = 0
                   AND ((l.id_namespace = $namespace AND l.external_id = $external) OR l.title_id = $title)
+                  AND (NOT $manual OR l.title_id <> $title)
                   AND (t.year <> $year OR s.year <> $year OR s.imdb_id <> $imdb OR s.tmdb_id <> $tmdb
                        OR (l.id_namespace = $namespace AND l.external_id <> $external)) LIMIT 1
                 """, ("$external", found.Id.Value), ("$year", found.Year), ("$imdb", found.Imdb), ("$now", now.Ticks),
-                ("$namespace", expected), ("$title", job.Title), ("$tmdb", found.Tmdb), ("$kind", current.Query.Kind));
+                ("$namespace", expected), ("$title", job.Title), ("$tmdb", found.Tmdb), ("$kind", current.Query.Kind),
+                ("$manual", job.Manual));
             var correctYear = current.Query.Year is int year ? found.Year == year :
                 (series != null || current.Query.DurationMs >= YearlessLookup.MinimumMs) && found.Year.HasValue;
             if (!correctYear || found.Id.Namespace != expected || command.ExecuteScalar() != null)
@@ -322,6 +330,15 @@ internal sealed partial class MetadataStore
                         return false;
                 }
                 SaveTranslations(command, job.Title, text, now);
+                if (job.Manual)
+                    foreach (var other in text.Seasons.Where(s => s.Number != target.Season))
+                        Execute(command, """
+                            UPDATE metadata_jobs SET manual = 0, status = 'Ready', reason = 'SeasonNames',
+                                next_attempt_utc = $next
+                            WHERE title_id = $id AND provider = $provider AND kind = 'SeasonNames'
+                              AND season = $season AND manual AND status <> 'Running'
+                            """, ("$id", job.Title), ("$provider", provider), ("$season", other.Number),
+                            ("$next", Math.Min(other.ExpiresUtc.Ticks, text.Until.Ticks)));
                 next = text.Seasons.Single(s => s.Number == target.Season).ExpiresUtc;
                 if (next > text.Until)
                     next = text.Until;
@@ -341,6 +358,8 @@ internal sealed partial class MetadataStore
                     break;
                 }
                 next = Rebind(command, job.Title, ReadFiles(command, job.Title), job.Request.Priority, now, work.Season);
+                if (job.Manual)
+                    RefreshSeasonDetails(command, job.Title, work.Season, now);
                 status = "Ready";
                 reason = "Season";
                 break;
@@ -348,10 +367,12 @@ internal sealed partial class MetadataStore
                 // Только подсказка. Повторяем проверку у подключённых сервисов
                 // по ID, не публикуем поля справочника в карточку.
                 Execute(command, """
-                    UPDATE metadata_jobs SET status = 'Pending', reason = NULL, match_issue = NULL, next_attempt_utc = 0
+                    UPDATE metadata_jobs SET status = 'Pending', reason = NULL, match_issue = NULL, next_attempt_utc = 0,
+                        manual = $manual
                     WHERE title_id = $id AND provider IN ($pk, $ku, $tmdb) AND kind = 'Title' AND season = -1
                       AND status = 'NoMatch' AND reason = 'NoMatch'
-                    """, ("$id", job.Title), ("$pk", MovieLookup.PK), ("$ku", MovieLookup.KU), ("$tmdb", TmdbLookup.Source));
+                    """, ("$id", job.Title), ("$pk", MovieLookup.PK), ("$ku", MovieLookup.KU),
+                    ("$tmdb", TmdbLookup.Source), ("$manual", job.Manual));
                 status = "Ready";
                 reason = "Translation";
                 next = null;
@@ -360,9 +381,13 @@ internal sealed partial class MetadataStore
                 && !string.IsNullOrWhiteSpace(match.Id.Value)
                 && (job.Request.KnownId == null || job.Request.KnownId == match.Id)
                 && !(match.ExpiresUtc <= now) && !(match.RefreshUtc <= now):
+                if (job.Manual)
+                    PrepareReplacement(command, job.Title, match);
                 Save(command, job.Title, current.Query.Kind, match, now);
                 if (series != null)
                     SaveSeries(command, job, series, now);
+                if (job.Manual)
+                    ScheduleRefreshDetails(command, job.Title, series, now);
                 status = "Ready";
                 reason = "Matched";
                 next = match.RefreshUtc;
@@ -373,7 +398,7 @@ internal sealed partial class MetadataStore
                     // Снимаем запасное задание с ближайшей выдачи. Иначе при
                     // каждом такте пришлось бы перепроверять весь готовый каталог.
                     Execute(command, """
-                        UPDATE metadata_jobs SET next_attempt_utc = $next, priority = 0, reason = 'Covered'
+                        UPDATE metadata_jobs SET next_attempt_utc = $next, priority = 0, reason = 'Covered', manual = 0
                         WHERE title_id = $id AND provider <> $provider AND provider <> $translations
                           AND kind = 'Title' AND season = -1 AND status IN ('Pending','Retry')
                         """, ("$id", job.Title), ("$provider", provider), ("$translations", TranslationLookup.Source),
@@ -382,6 +407,12 @@ internal sealed partial class MetadataStore
                 break;
             case NoMatch miss when job.Request.KnownId == null || miss.Reason != Rejection.NoMatch ||
                 job.Request.Series is { Season: >= 0 }:
+                if (job.Manual && job.Request.Series is not { Season: >= 0 } &&
+                    (miss.Reason is Rejection.Ambiguous or Rejection.Conflict) && miss.Candidates == null)
+                    Execute(command, """
+                        UPDATE metadata_jobs SET manual = 0, next_attempt_utc = NULL
+                        WHERE title_id = $id AND kind = 'Title' AND manual AND provider <> $provider
+                        """, ("$id", job.Title), ("$provider", provider));
                 status = "NoMatch";
                 reason = miss.Reason.ToString();
                 next = miss.Reason is Rejection.NoMatch or Rejection.MissingId
@@ -401,13 +432,21 @@ internal sealed partial class MetadataStore
         Execute(command, """
             UPDATE metadata_jobs SET status = $status, reason = $reason, next_attempt_utc = $next,
                 run_id = NULL, failures = $failures, candidates = $candidates, match_issue = $issue,
-                lookup_version = $version, translation = $translation
+                lookup_version = $version, translation = $translation, manual = CASE WHEN $status = 'Retry' THEN manual ELSE 0 END
             WHERE title_id = $id AND provider = $provider AND run_id = $run
             """, ("$status", status), ("$reason", reason), ("$next", next?.Ticks), ("$failures", failures),
             ("$id", job.Title), ("$provider", provider), ("$run", job.Run),
             ("$issue", (result as NoMatch)?.Issue?.ToString()), ("$version", MovieLookup.LookupVersion),
             ("$translation", result is MovieTranslation hint ? JsonSerializer.Serialize(hint) : null),
             ("$candidates", result is NoMatch { Candidates: { } candidates } ? JsonSerializer.Serialize(candidates) : null));
+        if (job.Manual && result is NoMatch { Reason: Rejection.NoMatch } && provider != TranslationLookup.Source &&
+            movies?.Translations.Revision.HasValue == true && TranslationLookup.Eligible(current.Query))
+            Execute(command, """
+                UPDATE metadata_jobs SET manual = 1
+                WHERE title_id = $id AND kind = 'Title' AND provider = 'wikidata' AND status = 'Pending'
+                  AND NOT EXISTS (SELECT 1 FROM metadata_jobs j WHERE j.title_id = $id AND j.kind = 'Title'
+                      AND j.provider <> 'wikidata' AND (j.status <> 'NoMatch' OR j.reason <> 'NoMatch'))
+                """, ("$id", job.Title));
         token.ThrowIfCancellationRequested();
         if (connection.Revision != job.Configuration)
             return false;

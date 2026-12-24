@@ -40,35 +40,86 @@ if (updateForm) {
     });
 }
 
-// Маска — placeholder. Полученный по запросу секрет не отправляем обратно
-// в форме замены и очищаем при сворачивании блока или уходе со страницы.
-for (const button of document.querySelectorAll(".show-key")) {
-    const field = document.getElementById(button.getAttribute("aria-controls"));
-    const form = button.form;
-    const save = form.querySelector('button[value="save"]');
+// Ключ API не является паролем для входа в панель. В Chrome поле всегда текстовое.
+for (const form of document.querySelectorAll(".key-form")) {
+    const field = form.querySelector(".provider-key");
+    const nativeMask = getComputedStyle(field).getPropertyValue("-webkit-text-security") !== "disc";
+    function reveal(visible) {
+        field.classList.toggle("revealed", visible);
+        if (nativeMask) field.type = visible ? "text" : "password";
+    }
+    reveal(false);
+    for (const type of ["copy", "cut", "dragstart"]) {
+        field.addEventListener(type, event => {
+            if (!field.classList.contains("revealed")) event.preventDefault();
+        });
+    }
+
+    // У TMDB при первом подключении кнопка и адрес находятся вне формы токена.
+    const controls = Array.from(form.elements).filter(el => el.type !== "hidden");
+    const save = controls.find(el => el.matches('button[value="save"], button[value="saveApi"]'));
+    const error = form.querySelector("[role=alert]");
+    const button = form.querySelector(".show-key");
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (field.disabled || field.readOnly || !save) return;
+        if (button) hide();
+        const body = new FormData(form);
+        body.set("action", save.value);
+        form.closest(".connection").querySelectorAll(":scope > [role=alert], :scope > [role=status]")
+            .forEach(message => message.remove());
+        error.hidden = true;
+        error.textContent = "";
+        for (const control of controls) control.disabled = true;
+        const text = save.textContent;
+        save.textContent = "Проверяем…";
+        try {
+            const response = await fetch("/settings", {
+                method: "POST", body, headers: { Accept: "application/json" }, redirect: "error", cache: "no-store"
+            });
+            if (!response.ok) throw new Error();
+            const result = await response.json();
+            if (result.updated) {
+                field.value = "";
+                location.assign("/settings?updated=" + encodeURIComponent(result.updated));
+                return;
+            }
+            error.textContent = result.error;
+        } catch {
+            error.textContent = "Не удалось получить ответ Cinplex Server. Проверьте, запущен ли сервер.";
+        } finally {
+            error.hidden = !error.textContent;
+            for (const control of controls) control.disabled = false;
+            save.textContent = text;
+        }
+    });
+    window.addEventListener("pagehide", () => { field.value = ""; });
+    if (!button) continue;
+
+    // Сохранённый ключ показываем только по запросу и исключаем из формы замены.
     const label = button.textContent;
     let pending;
     function hide() {
         pending?.abort();
         pending = null;
         if (field.readOnly) field.value = "";
-        field.type = "password";
+        reveal(false);
         field.name = "key";
         field.readOnly = false;
-        save.disabled = false;
+        save.disabled = field.disabled;
         button.textContent = label;
         button.setAttribute("aria-pressed", "false");
     }
     button.hidden = false;
     button.addEventListener("click", async () => {
-        if (pending || field.type === "text") {
+        if (pending || field.classList.contains("revealed")) {
             hide();
             return;
         }
         button.textContent = "Скрыть";
         button.setAttribute("aria-pressed", "true");
         if (field.value) {
-            field.type = "text";
+            reveal(true);
             return;
         }
         const controller = new AbortController();
@@ -90,7 +141,7 @@ for (const button of document.querySelectorAll(".show-key")) {
                 throw new Error();
             const value = await response.text();
             if (controller.signal.aborted) return;
-            field.type = "text";
+            reveal(true);
             field.value = value;
             field.select();
         } catch {
@@ -237,7 +288,10 @@ async function updateLibrary(form) {
             pane?.scrollTo(left, top);
             if (restoreFocus) pane?.focus({ preventScroll: true });
         }
-        if (scanFocused) updated.querySelector("button.scan")?.focus({ preventScroll: true });
+        if (scanFocused) {
+            const selector = focused.id === "refresh-metadata" ? "#refresh-metadata" : "button.scan";
+            updated.querySelector(selector)?.focus({ preventScroll: true });
+        }
         else if (list.contains(focused)) {
             let target = focused.id ? document.getElementById(focused.id) : null;
             if (!target && link) target = [...updated.querySelectorAll("a")].find(a => a.href === link.href);
@@ -250,7 +304,9 @@ async function updateLibrary(form) {
         else window.scrollTo(window.scrollX, position);
     } catch {
         if (form && !current.signal.aborted)
-            alert("Не удалось получить ответ сервера. Обновите страницу и проверьте состояние сканирования.");
+            alert(form.querySelector("#refresh-metadata")
+                ? "Не удалось получить ответ сервера. Обновите страницу и проверьте состояние обновления метаданных."
+                : "Не удалось получить ответ сервера. Обновите страницу и проверьте состояние сканирования.");
     } finally {
         if (request === current) {
             request = null;

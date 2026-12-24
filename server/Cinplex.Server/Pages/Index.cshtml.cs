@@ -1,4 +1,5 @@
 using Cinplex.Server.Library;
+using Cinplex.Server.Metadata;
 using Cinplex.Server.Sources;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
@@ -14,11 +15,26 @@ public sealed class IndexModel(FolderStore store, ScanQueue scans, PickFolder pi
     public string? IntervalError { get; private set; }
     public long Revision { get; private set; }
     public IReadOnlyList<LibrarySource> Sources { get; private set; } = [];
+    internal RefreshProgress Refresh { get; private set; } = null!;
+    internal bool NothingToRefresh { get; private set; }
 
     public void OnGet()
     {
         Revision = scans.Revision;
         Sources = scans.Sources();
+        Refresh = new MetadataStore(store, "").Progress();
+    }
+
+    public IActionResult OnPostRefreshMetadata()
+    {
+        if (new MetadataStore(store, "").RequestRefresh())
+        {
+            scans.Changed();
+            return RedirectToPage();
+        }
+        OnGet();
+        NothingToRefresh = Refresh.Connected && !Refresh.Busy;
+        return Page();
     }
 
     public IActionResult OnPostInterval(int hours)

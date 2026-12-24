@@ -43,7 +43,8 @@ public sealed class ServerProfileTests
         var db = Path.Combine(main.DataDirectory, "cinplex.db");
         var before = SHA256.HashData(File.ReadAllBytes(db));
         var development = ServerProfile.Resolve(local, temp.Create("Portable"));
-        var runtime = new HomeRuntime(() => new([]), () => FirewallState.NeedsPermission);
+        var binding = new HomeBinding(System.Net.IPAddress.Loopback, System.Net.IPAddress.Loopback, 32, 0);
+        var runtime = new HomeRuntime(() => new([new(binding, "Wi-Fi", "Тест")]), () => FirewallState.NeedsPermission);
         await using var app = LocalServer.Build(development.DataDirectory, _ => throw new InvalidOperationException(),
             home: runtime, development: development.Development);
         await app.StartAsync();
@@ -62,7 +63,13 @@ public sealed class ServerProfileTests
             var html = await panel.GetStringAsync("/settings");
             Assert.Contains("Режим разработки", html);
             Assert.DoesNotContain("data-server-update", html);
+            var prompts = new List<TvStatus>();
+            network.RequestPermission = prompts.Add;
             Assert.IsTrue(await network.StartAutomaticAsync());
+            await network.RefreshAsync(default);
+            Assert.AreEqual(TvAction.Firewall, network.Status.Action);
+            Assert.IsFalse(network.FirewallRequested);
+            Assert.IsEmpty(prompts);
             folders.ScanIntervalHours = 3;
         }
         finally { await app.StopAsync(); }

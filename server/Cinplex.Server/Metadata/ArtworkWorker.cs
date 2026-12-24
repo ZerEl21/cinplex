@@ -54,9 +54,10 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
         var next = job.Until;
         var kp = job.KpId;
         var downloaded = new HashSet<string>();
-        var fresh = job.Choices.Where(c => c.Refresh > DateTime.UtcNow).ToList();
+        var fresh = job.Choices.Where(c => c.Refresh > DateTime.UtcNow &&
+            (job.ManualUtc == null || c.Fetched >= job.ManualUtc)).ToList();
         var backdrops = new List<ArtworkGallery>();
-        var posterPending = job.RecheckSeriesPoster;
+        var posterPending = job.ManualUtc == null && job.RecheckSeriesPoster;
         var recheckPoster = posterPending && job.Settings.ContainsKey(TmdbLookup.Source);
         try
         {
@@ -67,9 +68,10 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                     job.SeasonSource != null && job.SeasonSource != client.Name)
                     continue;
                 var cached = job.Galleries.FirstOrDefault(g => g.Provider == client.Name);
-                if (cached == null && job.Season < 0 && !NeedsAnotherSource(client, fresh, job.Links[0].Kind == "Movie"))
+                if (cached == null && job.Season < 0 && job.ManualUtc == null &&
+                    !NeedsAnotherSource(client, fresh, job.Links[0].Kind == "Movie"))
                     continue;
-                var refreshGallery = job.Season < 0 && client == movies.Tmdb &&
+                var refreshGallery = job.ManualUtc == null && job.Season < 0 && client == movies.Tmdb &&
                     (recheckPoster || job.Choices.Any(c => c.Provider == client.Name && c.Refresh <= DateTime.UtcNow) ||
                      cached?.Candidates.Any(c => c.Primary == null) == true);
                 var gallery = refreshGallery ? null : cached;
@@ -139,6 +141,9 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                     break;
                 if (gallery.Provider == TmdbLookup.Source && previous?.Provider == MovieLookup.PK)
                     break;
+                if (job.ManualUtc != null && failed && gallery.Provider == TmdbLookup.Source &&
+                    job.Choices.Any(c => c.Role == ArtworkRole.Backdrop && c.Provider == MovieLookup.PK))
+                    break;
                 var candidates = gallery.Candidates.Where(c => c.Role == ArtworkRole.Backdrop &&
                     (c.Width == 0 || c.Height == 0 || c.Estimate > 0));
                 if (!await ApplyAsync(gallery, candidates, previous))
@@ -193,7 +198,8 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
         // из актуальной галереи. Сохранённый хеш сам по себе не даёт URL.
         var options = candidates.Where(c => !movies.Tmdb.TmdbRemoved ||
             !c.Url.StartsWith(TmdbRoutes.Images, StringComparison.Ordinal)).Take(3).ToArray();
-        if (previous == null && options.Length > 1 && !(job.RecheckSeriesPoster && options[0].Role == ArtworkRole.Poster))
+        if (job.ManualUtc == null && previous == null && options.Length > 1 &&
+            !(job.RecheckSeriesPoster && options[0].Role == ArtworkRole.Poster))
         {
             var current = job.Choices.SingleOrDefault(c => c.Provider == gallery.Provider &&
                 c.Role == options[0].Role && c.Episode == options[0].Episode);

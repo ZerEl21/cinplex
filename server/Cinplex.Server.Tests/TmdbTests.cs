@@ -257,7 +257,7 @@ public sealed partial class TmdbTests
                 Assert.AreEqual("80", index.Sql("SELECT tmdb_id FROM metadata_snapshots WHERE provider='poiskkino'"));
             if (mode == "offline")
                 Assert.AreEqual(Problem.Offline, services.Tmdb.Info.Problem);
-            else if (pk || ku)
+            else
                 await Until(() => index.Sql("""
                     SELECT j.status FROM metadata_jobs j JOIN titles t ON t.id = j.title_id
                     WHERE t.kind = 'Series' AND j.provider = 'tmdb'
@@ -265,8 +265,9 @@ public sealed partial class TmdbTests
             index.Scan(1);
         }
         finally { await queue.StopAsync(default); }
-        // С 5.3 у одноимённого сериала свой поиск. Ответов TV в этой фикстуре нет.
-        Assert.IsTrue(api.Requests.Count(r => r.Path.Contains("/search/tv?")) <= 1);
+        // У одноимённого сериала свой поиск даже при единственном TMDB.
+        var tvSearches = api.Requests.Count(r => r.Path.Contains("/search/tv?"));
+        Assert.IsTrue(mode == "offline" ? tvSearches <= 1 : tvSearches == 1);
         var requests = api.Requests.Where(r => !r.Path.Contains("/search/tv?")).ToArray();
         // При противоречии IMDb уже в списке детали не запрашиваем.
         Assert.HasCount(mode is "complete" or "gap" ? 2 : 3, requests);

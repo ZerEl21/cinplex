@@ -9,24 +9,29 @@ internal sealed record Device(long Id, string Name, DateTime Approved);
 
 internal sealed class HomeStore(FolderStore folders)
 {
-    internal (bool Enabled, Guid Adapter) Settings()
+    internal (bool Enabled, Guid Adapter, bool FirewallRequested) Settings()
     {
         using var db = folders.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT enabled, adapter FROM home_settings WHERE id = 1";
+        command.CommandText = "SELECT enabled, adapter, firewall_requested FROM home_settings WHERE id = 1";
         using var reader = command.ExecuteReader();
         if (!reader.Read())
-            return (!folders.Development, Guid.Empty);
-        return (reader.GetBoolean(0), Guid.TryParse(reader.GetString(1), out var adapter) ? adapter : Guid.Empty);
+            return (!folders.Development, Guid.Empty, false);
+        return (reader.GetBoolean(0), Guid.TryParse(reader.GetString(1), out var adapter) ? adapter : Guid.Empty,
+            reader.GetBoolean(2));
     }
 
-    internal void RememberSettings(bool enabled, Guid adapter)
+    internal void RememberSettings(bool enabled, Guid adapter, bool firewallRequested)
     {
         using var db = folders.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "INSERT OR REPLACE INTO home_settings(id, enabled, adapter) VALUES(1, $enabled, $adapter)";
+        command.CommandText = """
+            INSERT OR REPLACE INTO home_settings(id, enabled, adapter, firewall_requested)
+            VALUES(1, $enabled, $adapter, $requested)
+            """;
         command.Parameters.AddWithValue("$enabled", enabled);
         command.Parameters.AddWithValue("$adapter", adapter.ToString());
+        command.Parameters.AddWithValue("$requested", firewallRequested);
         command.ExecuteNonQuery();
     }
 

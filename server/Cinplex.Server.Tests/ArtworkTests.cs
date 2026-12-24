@@ -387,6 +387,38 @@ public sealed class ArtworkTests
     }
 
     [TestMethod]
+    public async Task ManualRefreshReplacesFreshPosterAndRechecksIndefiniteBackdrop()
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var api = new Fixture();
+        using var clients = api.Build(index);
+        var store = await api.Prepare(index, clients, Tm, Pk);
+        await Run(index, clients);
+        var card = index.Movie.Title;
+        Assert.AreEqual(Pk, card.BackgroundImage!.Provider);
+        api.Calls.Clear();
+        api.NewPoster = true;
+        Assert.IsTrue(store.RequestRefresh());
+        store.Reconcile(default);
+        var job = store.Take(DateTime.UtcNow, clients.Tmdb.Revision!.Value)!;
+        var match = new MatchedTitle(new(Tm, "80"), "Маяк", "Beacon", 2019,
+            ExpiresUtc: DateTime.UtcNow.AddMonths(6), Imdb: "tt0000123", Tmdb: "80");
+        Assert.IsTrue(store.Complete(job, match, DateTime.UtcNow, clients.Tmdb));
+        Assert.AreEqual(card.PosterUrl, index.Movie.Title.PosterUrl);
+        Assert.AreEqual(card.BackgroundImage, index.Movie.Title.BackgroundImage);
+        await Run(index, clients, false);
+        Assert.IsTrue(api.Calls.Any(c => c.Contains("append_to_response=images")));
+        Assert.IsTrue(api.Calls.Any(c => c.EndsWith("/orig")));
+        Assert.IsTrue(api.Calls.Any(c => c.EndsWith("/title.png")));
+        Assert.AreNotEqual(card.PosterUrl, index.Movie.Title.PosterUrl);
+        Assert.AreEqual(Pk, index.Movie.Title.BackgroundImage!.Provider);
+        Assert.IsFalse(store.Progress().Busy);
+        Assert.AreEqual(1, store.Progress().Updated);
+    }
+
+    [TestMethod]
     [DataRow(Pk, null, 2800)]
     [DataRow(Pk, "404", 0)]
     [DataRow(Pk, "large", 3840)]

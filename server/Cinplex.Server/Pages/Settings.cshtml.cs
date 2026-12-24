@@ -48,7 +48,9 @@ public sealed class SettingsModel : PageModel
         Problem.Limit => "Лимит запросов исчерпан. Проверьте остаток в профиле сервиса.",
         Problem.Total => "Исчерпан общий лимит. Проверьте условия доступа в профиле сервиса.",
         Problem.Rate => "Сервис временно ограничил частоту запросов.",
-        Problem.Offline => "Нет связи с сервисом.",
+        Problem.Offline => "Не удалось подключиться к сервису. Повторите попытку позже.",
+        Problem.Timeout => "Сервис не ответил вовремя. Повторите проверку позже.",
+        Problem.ServiceUnavailable => "На стороне сервиса произошла ошибка. Повторите проверку позже.",
         Problem.Cache => "Сервис запретил сохранение ответа. Пока доступны локальные сведения.",
         Problem.Changed => "Подключение изменилось. Повторите действие.",
         Problem.Address => "Проверьте полный HTTPS-адрес. Укажите корень без версии API, t/p, параметров и фрагмента.",
@@ -93,6 +95,7 @@ public sealed class SettingsModel : PageModel
             // После сохранения каждая форма меняет только своё значение.
             var first = provider == TmdbLookup.Source && !service.Info.Saved;
             var needsKey = action == "save" || apiAddress && first;
+            var inline = needsKey && Request.Headers.Accept == "application/json";
             var root = action switch
             {
                 "defaultApi" => TmdbRoutes.Api,
@@ -111,8 +114,12 @@ public sealed class SettingsModel : PageModel
                     Error += " Адрес API остался без изменений.";
                 else if (action == "save" && service.Info.Saved)
                     Error += " Прежний ключ сохранён.";
+                if (inline)
+                    return new JsonResult(new { error = Error });
                 return Page();
             }
+            if (inline)
+                return new JsonResult(new { updated = apiAddress ? "tmdb-api" : provider });
         }
         else if (action is not ("disable" or "enable" or "remove") ||
             !service.Toggle(action == "enable", action == "remove"))

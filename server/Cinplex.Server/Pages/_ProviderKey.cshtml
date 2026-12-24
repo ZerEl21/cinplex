@@ -15,9 +15,9 @@
     </div>
     <div class="controls">
         <div class="path">
-            <input type="password" id="key-@Model.Name" name="key" required maxlength="@(tmdb ? 4096 : 512)"
+            <input type="text" class="provider-key" id="key-@Model.Name" name="key" required maxlength="@(tmdb ? 4096 : 512)"
                    placeholder="@(Model.Saved ? "••••••••••••" : tmdb ? "Вставьте личный токен без Bearer" : "Вставьте личный ключ")"
-                   autocomplete="new-password" spellcheck="false">
+                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
             @if (Model.Saved)
             {
                 <button type="button" class="show-key" aria-controls="key-@Model.Name" aria-pressed="false" hidden>Показать</button>
@@ -28,6 +28,7 @@
             <button class="primary" name="action" value="save">Проверить и сохранить</button>
         }
     </div>
+    <p class="missing" role="alert" hidden></p>
 </form>
 @if (Model.Saved)
 {

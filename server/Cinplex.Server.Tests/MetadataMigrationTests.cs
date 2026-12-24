@@ -42,7 +42,7 @@ public sealed class MetadataMigrationTests
         store = new(index.Store, client.Name);
         Assert.IsNull(store.Take(now.AddDays(1), 1));
         Assert.AreEqual(fields, store.Snapshot(good.Title, now)!.Fields);
-        Assert.AreEqual(3L, index.Sql($"SELECT lookup_version FROM metadata_jobs WHERE title_id={partial.Title}"));
+        Assert.AreEqual((long)MovieLookup.LookupVersion, index.Sql($"SELECT lookup_version FROM metadata_jobs WHERE title_id={partial.Title}"));
         Assert.AreEqual(2L, index.Sql($"SELECT lookup_version FROM metadata_jobs WHERE title_id={ambiguous.Title}"));
     }
 

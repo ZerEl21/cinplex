@@ -44,7 +44,7 @@ internal static class YearlessLookup
 
         var ids = new HashSet<string>();
         var byId = id != null || imdb != null || pk && expectedTm != null;
-        var checkTypes = pk && !byId && request.CanCheckTypes;
+        var wide = pk && !byId && (request.ConfirmFilm || request.CanCheckTypes);
         var exact = new List<Candidate>();
         var filtered = new List<Candidate>();
         var paged = false;
@@ -66,18 +66,18 @@ internal static class YearlessLookup
                     (TmdbLookup.Source, _, _) => $"3/search/movie?query={query}&language=ru-RU",
                     (PK, not null, _) => $"movie?externalId.imdb={imdb}",
                     (PK, _, not null) => $"movie?externalId.tmdb={expectedTm}&isSeries=false",
-                    (PK, _, _) => $"movie/search?query={query}&limit={(checkTypes ? 250 : 50)}",
+                    (PK, _, _) => $"movie/search?query={query}&limit={(wide ? 250 : 50)}",
                     (KU, not null, _) => $"films?imdbId={imdb}",
                     _ => $"films?keyword={query}&type=FILM"
                 };
                 var page = (await get(path)).Data;
                 var rows = page.GetProperty(tm ? "results" : pk ? "docs" : "items");
                 var count = rows.GetArrayLength();
-                if (checkTypes)
+                if (wide)
                 {
                     // При широком поиске PK сохраняем всех точных тёзок, в том
                     // числе со второй страницы. Не подсказываем KU выбранный ID.
-                    var candidates = await ReadPrimaryAsync(path, page, get, row => Read(row, true), c => c.Id);
+                    var candidates = await ReadPrimaryAsync(path, page, get, ReadCompetitor, c => c.Id);
                     if (candidates == null)
                         return incomplete;
                     paged |= candidates.Length > count;
@@ -116,11 +116,22 @@ internal static class YearlessLookup
             }
         }
 
-        if (checkTypes && (paged || ids.Count > 3))
+        var exactIds = exact.Select(c => c.Id).Distinct().ToArray();
+        if (wide && (paged || ids.Count > 3 || !request.CanCheckTypes && exactIds.Length > 1))
         {
-            if (exact.Select(c => c.Id).Distinct().Count() > 3)
+            if (exactIds.Length > 3)
                 return ambiguous;
-            return new CheckFilmTypes(exact.ToArray());
+            if (request.CanCheckTypes)
+                return new CheckFilmTypes(exact.ToArray());
+            // Без проверки типа в KU нельзя отбрасывать тёзку по году,
+            // нулевым минутам или отсутствию IMDb. Проверяем детали
+            // единственного точного кандидата из полной выдачи PK.
+            if (exact.Count == 0)
+                return incomplete;
+            if (exactIds.Length != 1)
+                return new NoMatch(Rejection.Ambiguous, Issue: MatchIssue.Confirmation);
+            ids.Clear();
+            ids.Add(exact[0].Id.ToString(CultureInfo.InvariantCulture));
         }
         if (ids.Count == 0)
             return new NoMatch(Issue: MatchIssue.EmptySearch);
@@ -161,7 +172,8 @@ internal static class YearlessLookup
                 return conflict;
             if (film.Movie != true)
                 return new NoMatch(Rejection.Conflict, Issue: MatchIssue.Type);
-            if (filtered.Any(c => c.Id == film.Id && Disagrees(c, film)))
+            if (filtered.Concat(exact).Any(c => c.Id == film.Id &&
+                (Disagrees(c, film) || c.Tmdb != null && c.Tmdb != film.Tmdb)))
                 return conflict;
 
             var keys = film.Names.Select(Key).ToHashSet();
@@ -231,6 +243,16 @@ internal static class YearlessLookup
             return match;
         return match.Imdb == null ? new NoMatch(Rejection.Incomplete, Issue: MatchIssue.Confirmation)
             : new NeedsConfirmation(match);
+    }
+
+    // У неизвестного типа может оказаться одноимённый фильм. Исключаем
+    // из проверки только явно сериальные записи.
+    private static Candidate ReadCompetitor(JsonElement row)
+    {
+        var hit = Read(row, true);
+        return hit.Movie != false || Field(row, "type") is "tv-series" or "animated-series" ||
+            row.TryGetProperty("isSeries", out var flag) && flag.ValueKind == JsonValueKind.True
+            ? hit : hit with { Movie = null };
     }
 
     // Вторая страница допустима только при известном размере выдачи. Если

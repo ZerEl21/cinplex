@@ -29,6 +29,7 @@ public sealed class VariantMigrationTests
         DROP TABLE metadata_jobs;
         DROP TABLE metadata_links;
         DROP TABLE metadata_snapshots;
+        DROP TABLE metadata_refresh;
         DROP TABLE metadata_inputs;
         """;
 

@@ -9,7 +9,9 @@ internal sealed partial class MovieProvider
 {
     private sealed class RequestFailure(Problem code, DateTime? until = null) : Exception
     {
-        internal Problem Code => code;
+        // Подробность нужна при ручной проверке. В базе и очереди сохраняем прежний код паузы.
+        internal Problem CheckCode => code;
+        internal Problem Code => code is Problem.Timeout or Problem.ServiceUnavailable ? Problem.Offline : code;
         internal DateTime? Until => until;
     }
 
@@ -103,7 +105,7 @@ internal sealed partial class MovieProvider
         {
             if (!changing)
                 Pause(current.Version, error);
-            return error.Code;
+            return error.CheckCode;
         }
         catch (CryptographicException)
         {
@@ -205,7 +207,7 @@ internal sealed partial class MovieProvider
                         path.StartsWith($"3/movie/{known.Value}?", StringComparison.Ordinal) ? request.Previous : null;
                     var response = await SendAsync(path, Reveal(current), current.ApiBase,
                         () => Reserve(request.Configuration, request.Priority), token, previous);
-                    partialSearch = request.CanCheckTypes;
+                    partialSearch = request.ConfirmFilm || request.CanCheckTypes;
                     var details = IsTmdb ? path.StartsWith("3/movie/", StringComparison.Ordinal) : !path.Contains('?');
                     if ((details || request.Series != null || request.Gallery) && response.ExpiresUtc <= Now)
                         throw new RequestFailure(Problem.Cache);
@@ -312,8 +314,11 @@ internal sealed partial class MovieProvider
                 throw new RequestFailure(Problem.InvalidResponse);
             return new(json.RootElement.Clone(), expires, etag, lastModified);
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException ||
-            ex is OperationCanceledException && !token.IsCancellationRequested)
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new RequestFailure(Problem.Timeout);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
             throw new RequestFailure(Problem.Offline);
         }
@@ -364,7 +369,8 @@ internal sealed partial class MovieProvider
             HttpStatusCode.PaymentRequired when !Primary && (text.Contains("днев") || text.Contains("daily")) => Problem.Daily,
             HttpStatusCode.PaymentRequired when !Primary => Problem.Limit,
             HttpStatusCode.BadRequest => Problem.InvalidRequest,
-            >= HttpStatusCode.InternalServerError => Problem.Offline,
+            HttpStatusCode.GatewayTimeout => Problem.Timeout,
+            >= HttpStatusCode.InternalServerError => Problem.ServiceUnavailable,
             _ => Problem.InvalidResponse
         };
         return new(code, until);

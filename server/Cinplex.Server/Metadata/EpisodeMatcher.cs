@@ -80,6 +80,23 @@ internal static class EpisodeMatcher
             .DistinctBy(d => files[d.File].Numbers[0]).Select(d => Key(files[d.File].Label!)).Distinct().Count() >= 2;
     }
 
+    // У разных порядков могут расходиться ID на одной позиции. Для
+    // идентификации сериала достаточно совместимой нумерации каждой копии.
+    // Публикация имён и кадров ниже всё равно требует однозначного ID.
+    internal static bool SupportsSeries(EpisodeFile[] files, SeasonSnapshot snapshot)
+    {
+        if (snapshot.IncompleteOrders || files.Length == 0 || files.Any(f => f.Conflict))
+            return false;
+        foreach (var group in files.GroupBy(f => f.Group))
+        {
+            var copy = group.Select(f => f with { Dvd = false }).ToArray();
+            if (!snapshot.Orders.Any(order =>
+                Bind(copy, snapshot with { Orders = [order] }).All(d => d.Episode != null)))
+                return false;
+        }
+        return true;
+    }
+
     private static bool Named(RemoteEpisode episode, string label) =>
         new[] { episode.Name, episode.Alias }.OfType<string>().Any(name => Key(name) == Key(label));
 

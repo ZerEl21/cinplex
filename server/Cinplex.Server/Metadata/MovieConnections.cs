@@ -56,6 +56,7 @@ internal sealed class MovieConnections : IDisposable
             }
             var query = new MetadataRequest(request.Title, null, null, null, Priority: request.Priority, Configuration: revision)
             {
+                ConfirmFilm = verifier == Primary,
                 CanCheckTypes = verifier == Primary && Backup.Revision.HasValue,
                 FilmTypes = types
             };
@@ -240,7 +241,7 @@ internal sealed class MovieConnections : IDisposable
 internal enum Problem
 {
     Key, Forbidden, Daily, Total, Limit, Rate, Offline, InvalidResponse, InvalidRequest, Pagination,
-    Unreadable, Missing, Cache, Changed, Address
+    Unreadable, Missing, Cache, Changed, Address, Timeout, ServiceUnavailable
 }
 
 internal sealed record ConnectionInfo(string Name, bool Saved, bool Enabled, int Allowance, int Remaining,
@@ -369,6 +370,18 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
         {
             // Валидатор одного маршрута не передаём другому.
             command.CommandText = "UPDATE metadata_snapshots SET etag = NULL, last_modified_utc = NULL WHERE provider = 'tmdb'";
+            command.ExecuteNonQuery();
+        }
+        if (next.Version != state.Version && !next.Enabled)
+        {
+            command.Parameters.Clear();
+            command.Parameters.AddWithValue("$provider", Name);
+            command.CommandText = """
+                UPDATE metadata_jobs SET manual = 0 WHERE manual AND (provider = $provider
+                    OR (kind = 'SeasonNames' AND NOT EXISTS (
+                        SELECT 1 FROM metadata_connections c WHERE c.enabled AND c.provider IN ('poiskkino','unofficial')
+                          AND c.provider <> metadata_jobs.provider)));
+                """;
             command.ExecuteNonQuery();
         }
         if (next.Version != state.Version && next.Enabled)

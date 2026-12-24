@@ -107,10 +107,10 @@ internal static class TvFirewall
     private static bool IsServer() =>
         Path.GetFileName(Executable).Equals("Cinplex.Server.exe", StringComparison.OrdinalIgnoreCase);
 
-    internal static async Task<bool> RequestAsync(string argument)
+    internal static async Task RequestAsync(string argument)
     {
         if (!IsServer())
-            return false;
+            return;
         try
         {
             using var child = Process.Start(new ProcessStartInfo(Executable)
@@ -120,11 +120,9 @@ internal static class TvFirewall
                 ArgumentList = { argument },
                 WorkingDirectory = AppContext.BaseDirectory
             });
-            if (child == null)
-                return false;
-            await child.WaitForExitAsync();
-            return child.ExitCode == 0;
+            if (child != null)
+                await child.WaitForExitAsync();
         }
-        catch (Win32Exception) { return false; }
+        catch (Win32Exception) { } // После отмены или ошибки проверяем реальные правила заново.
     }
 }

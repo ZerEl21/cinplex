@@ -91,7 +91,8 @@ internal sealed partial class MetadataStore
                 confirmation.Seasons, confirmation.Title.ExpiresUtc!.Value), now);
         }
         SaveSeasons(command, job.Title, series.Seasons, now);
-        Rebind(command, job.Title, ReadFiles(command, job.Title), job.Request.Priority, now);
+        Rebind(command, job.Title, ReadFiles(command, job.Title), job.Request.Priority, now,
+            received: series.Seasons.Select(s => s.Number).ToArray());
     }
 
     private void SaveTranslations(SqliteCommand command, long title, SeasonTranslation translation, DateTime now)
@@ -194,7 +195,7 @@ internal sealed partial class MetadataStore
     // Один порядок и один поставщик на сезон. Данные разных каталогов не
     // склеиваем по S/E. Даже без ключа новые серии могут найтись в кеше.
     private static DateTime? Rebind(SqliteCommand command, long title, LocalFile[] files, bool priority,
-        DateTime now, int? completed = null)
+        DateTime now, int? completed = null, int[]? received = null)
     {
         Prepare(command, """
             SELECT provider FROM metadata_series WHERE title_id = $id
@@ -237,8 +238,9 @@ internal sealed partial class MetadataStore
                     """, ("$id", title), ("$provider", source), ("$season", season),
                     ("$bindings", JsonSerializer.Serialize(bindings)));
                 Prepare(command, "SELECT changes()");
-                if (command.ExecuteScalar() is 1L || completed == season)
-                    ScheduleSeasonArtwork(command, title, source, season, snapshot, bindings);
+                var rebound = command.ExecuteScalar() is 1L;
+                if (rebound || completed == season || received?.Contains(season) == true)
+                    ScheduleSeasonArtwork(command, title, source, season, snapshot, bindings, rebound);
                 ScheduleEpisodeNames(command, title, source, snapshot, input, decisions, priority, now);
                 if (info.Basis == "Episodes")
                     proved |= EpisodeMatcher.ProvesSeries(input, snapshot);
@@ -262,7 +264,7 @@ internal sealed partial class MetadataStore
                 VALUES ($id, $provider, 'Season', $season, $priority, $status, $next, $reason)
                 ON CONFLICT DO UPDATE SET status = excluded.status, next_attempt_utc = excluded.next_attempt_utc,
                     priority = excluded.priority, reason = excluded.reason
-                WHERE status <> 'Running' AND (status = 'Ready' OR excluded.status = 'Ready')
+                WHERE status <> 'Running' AND NOT manual AND (status = 'Ready' OR excluded.status = 'Ready')
                 """, ("$id", title), ("$provider", source), ("$season", season), ("$priority", priority),
                 ("$status", pending ? "Pending" : "Ready"), ("$next", pending ? 0L : next?.Ticks),
                 ("$reason", pending ? null : "Season"));
@@ -283,20 +285,23 @@ internal sealed partial class MetadataStore
         long configuration, long opened, int availability)
     {
         Prepare(command, """
-            SELECT j.title_id, j.season, j.failures, j.priority, i.generation, j.kind
+            SELECT j.title_id, j.season, j.failures, j.priority, i.generation, j.kind, j.manual
             FROM metadata_jobs j JOIN metadata_inputs i ON i.title_id = j.title_id
             JOIN metadata_series s ON s.title_id = j.title_id AND s.provider = j.provider
             JOIN metadata_links l ON l.title_id = j.title_id AND l.provider = j.provider
             JOIN metadata_snapshots m ON m.provider = l.provider AND m.id_namespace = l.id_namespace
               AND m.object_type = 'Series' AND m.external_id = l.external_id AND m.role = 'Title' AND m.language = l.language
             WHERE j.provider = $provider AND j.next_attempt_utc <= $now
+              AND NOT EXISTS (SELECT 1 FROM metadata_refresh r WHERE r.title_id = j.title_id AND r.state = 'Queued')
               AND (j.kind = 'Season' OR (j.kind = 'SeasonNames'
                 AND EXISTS (SELECT 1 FROM metadata_connections WHERE enabled
                     AND provider IN ('poiskkino','unofficial') AND provider <> j.provider)
                 AND EXISTS (SELECT 1 FROM metadata_seasons c WHERE c.title_id = j.title_id
                     AND c.provider = j.provider AND c.season = j.season AND c.expires_utc > $now)
-                AND NOT EXISTS (SELECT 1 FROM metadata_season_translations a WHERE a.title_id = j.title_id
-                    AND a.provider = j.provider AND a.season = j.season AND a.expires_utc > $now)))
+                AND (j.manual OR NOT EXISTS (SELECT 1 FROM metadata_season_translations a WHERE a.title_id = j.title_id
+                    AND a.provider = j.provider AND a.season = j.season AND a.expires_utc > $now))))
+              AND NOT EXISTS (SELECT 1 FROM metadata_jobs p WHERE p.title_id = j.title_id
+                  AND p.manual AND (p.kind = 'Title' OR (j.kind = 'SeasonNames' AND p.kind = 'Season' AND p.season = j.season)))
               AND i.active AND i.dirty = 0 AND i.rules_version = $rules AND m.expires_utc > $now
               AND ($available = 2 OR j.priority = 1 OR j.title_id = $opened)
             ORDER BY (j.title_id = $opened) DESC, j.priority DESC, j.next_attempt_utc, j.title_id, j.season LIMIT 1
@@ -311,6 +316,7 @@ internal sealed partial class MetadataStore
         var priority = row.GetBoolean(3) || title == opened;
         var generation = row.GetInt64(4);
         var kind = row.GetString(5);
+        var manual = row.GetBoolean(6);
         row.Close();
         using var transaction = db.BeginTransaction();
         command.Transaction = transaction;
@@ -325,7 +331,7 @@ internal sealed partial class MetadataStore
         var namesOnly = kind == "SeasonNames";
         if (namesOnly && snapshot == null)
             return null;
-        var cached = namesOnly || snapshot is { IncompleteOrders: true } && snapshot.RefreshUtc > now ? snapshot : null;
+        var cached = namesOnly || !manual && snapshot is { IncompleteOrders: true } && snapshot.RefreshUtc > now ? snapshot : null;
         ExternalId? kp = null;
         if (namesOnly)
         {
@@ -357,6 +363,6 @@ internal sealed partial class MetadataStore
         if (command.ExecuteNonQuery() != 1)
             return null;
         transaction.Commit();
-        return new(title, generation, run, configuration, failures, request);
+        return new(title, generation, run, configuration, failures, request, manual);
     }
 }

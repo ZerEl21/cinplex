@@ -127,7 +127,9 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
         using var db = folders.Open();
         using var command = db.CreateCommand();
         Prepare(command, dirty ? """
-            SELECT title_id FROM metadata_inputs WHERE dirty = 1 ORDER BY title_id LIMIT $limit
+            SELECT title_id FROM metadata_inputs WHERE dirty = 1
+            UNION SELECT title_id FROM metadata_refresh WHERE state = 'Queued'
+            ORDER BY title_id LIMIT $limit
             """ : """
             SELECT candidate.id FROM titles candidate LEFT JOIN metadata_inputs i ON i.title_id = candidate.id
             WHERE candidate.id > $after AND (NOT $translation OR candidate.kind = 'Movie')
@@ -153,6 +155,12 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
         foreach (var id in ids)
         {
             token.ThrowIfCancellationRequested();
+            Prepare(command, """
+                UPDATE metadata_refresh SET state = 'Searching' WHERE title_id = $id AND state = 'Queued'
+                """, ("$id", id));
+            var manual = command.ExecuteNonQuery() != 0;
+            if (manual)
+                Execute(command, "DELETE FROM metadata_jobs WHERE title_id = $id AND kind = 'Title'", ("$id", id));
             var input = ReadInput(command, id);
             Prepare(command, """
                 SELECT fingerprint IS NOT $hash OR rules_version IS NOT $rules FROM metadata_inputs WHERE title_id = $id
@@ -188,17 +196,17 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
                       AND EXISTS (SELECT 1 FROM metadata_inputs WHERE title_id = $id AND episode_fingerprint IS NOT $episodes);
                     UPDATE metadata_inputs SET episode_fingerprint = $episodes WHERE title_id = $id;
                     """, ("$id", id), ("$episodes", episodeHash));
-                Rebind(command, id, files, dirty, DateTime.UtcNow);
+                Rebind(command, id, files, dirty && !manual, DateTime.UtcNow);
                 if (input.Query is { Year: null, Alternate: null, Hints.Length: 0 } &&
                     !files.GroupBy(f => f.File.Season).Any(g => EpisodeMatcher.HasNames(g.Select(f => f.File))))
                 {
-                    var dual = movies.Tmdb.Revision.HasValue && (movies.Primary.Revision.HasValue || movies.Backup.Revision.HasValue);
+                    var tmdb = movies.Tmdb.Revision.HasValue;
                     Execute(command, """
                         DELETE FROM metadata_jobs WHERE title_id = $id AND kind = 'Title' AND status = 'Pending'
-                          AND (NOT $dual OR provider <> $tmdb)
+                          AND (NOT $enabled OR provider <> $tmdb)
                           AND NOT EXISTS (SELECT 1 FROM metadata_links WHERE title_id = $id)
-                        """, ("$id", id), ("$dual", dual), ("$tmdb", TmdbLookup.Source));
-                    if (dual)
+                        """, ("$id", id), ("$enabled", tmdb), ("$tmdb", TmdbLookup.Source));
+                    if (tmdb)
                         Schedule(TmdbLookup.Source);
                     continue;
                 }
@@ -218,10 +226,11 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
 
             void Schedule(string name) =>
                 Execute(command, """
-                    INSERT INTO metadata_jobs(title_id, provider, priority, status, next_attempt_utc)
-                    VALUES ($id, $provider, $priority, 'Pending', 0)
+                    INSERT INTO metadata_jobs(title_id, provider, priority, status, next_attempt_utc, manual)
+                    VALUES ($id, $provider, $priority, 'Pending', 0, $manual)
                     ON CONFLICT DO NOTHING
-                    """, ("$id", id), ("$provider", name), ("$priority", dirty));
+                    """, ("$id", id), ("$provider", name), ("$priority", dirty && !manual),
+                    ("$manual", manual && name != TranslationLookup.Source));
         }
         token.ThrowIfCancellationRequested();
         transaction.Commit();

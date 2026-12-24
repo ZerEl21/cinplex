@@ -69,7 +69,7 @@ internal static class Program
         {
             tray.Show(server.Urls.Single());
             if (home != null)
-                tray.ShowTv(server.Services.GetRequiredService<HomeNetwork>(), server.Urls.Single() + "/devices");
+                tray.ShowTv(server.Services.GetRequiredService<HomeNetwork>(), home.Request);
             if (openPanel)
                 tray.Menu.Items[0].PerformClick();
             if (updates != null)

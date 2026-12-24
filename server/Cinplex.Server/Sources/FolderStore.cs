@@ -173,6 +173,7 @@ public sealed class FolderStore
         // обеих таблиц и создание новой базы проходят в одной транзакции.
         AddColumn("media_entries", "data_revision", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("video_analysis", "data_revision", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("home_settings", "firewall_requested", "INTEGER NOT NULL DEFAULT 0");
         command.CommandText = CatalogSchema.Create;
         command.ExecuteNonQuery();
         AddColumn("video_analysis", "embedded", "TEXT");
@@ -203,6 +204,8 @@ public sealed class FolderStore
         AddColumn("metadata_jobs", "match_issue", "TEXT");
         AddColumn("metadata_jobs", "lookup_version", "INTEGER NOT NULL DEFAULT 1");
         AddColumn("metadata_jobs", "translation", "TEXT");
+        AddColumn("metadata_jobs", "manual", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("artwork_jobs", "manual_utc", "INTEGER");
         AddColumn("artwork_jobs", "selection_version", "INTEGER NOT NULL DEFAULT 1");
         AddColumn("artwork_files", "tmdb_image", "INTEGER");
         // Расширение поиска не отменяет проверенных карточек и их сроков.
@@ -212,7 +215,10 @@ public sealed class FolderStore
                 next_attempt_utc = 0, lookup_version = $version
             WHERE kind = 'Title' AND status = 'NoMatch' AND lookup_version < $version
               AND ((provider IN ($pk, $ku) AND lookup_version < 2)
-                  OR (provider = $tmdb AND reason = 'Ambiguous' AND match_issue = 'IncompleteSearch'
+                  OR (provider = $tmdb AND reason = 'Ambiguous' AND match_issue = 'Confirmation'
+                      AND EXISTS (SELECT 1 FROM titles t WHERE t.id = metadata_jobs.title_id
+                          AND t.year IS NULL AND t.kind IN ('Series','Movie')))
+                  OR (provider = $tmdb AND lookup_version < 3 AND reason = 'Ambiguous' AND match_issue = 'IncompleteSearch'
                       AND EXISTS (SELECT 1 FROM titles t WHERE t.id = metadata_jobs.title_id
                           AND t.kind = 'Movie' AND t.year IS NULL)))
               AND NOT EXISTS (

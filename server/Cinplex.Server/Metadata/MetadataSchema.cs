@@ -28,6 +28,14 @@ internal static class MetadataSchema
         );
         CREATE INDEX IF NOT EXISTS metadata_dirty ON metadata_inputs(title_id) WHERE dirty = 1;
 
+        -- Состав последнего ручного обновления. Сами запросы остаются
+        -- в обычных очередях карточек, сезонов и графики.
+        CREATE TABLE IF NOT EXISTS metadata_refresh (
+            title_id INTEGER PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+            state TEXT NOT NULL DEFAULT 'Queued'
+        );
+        CREATE INDEX IF NOT EXISTS refresh_queued ON metadata_refresh(state) WHERE state = 'Queued';
+
         CREATE TABLE IF NOT EXISTS metadata_jobs (
             title_id INTEGER NOT NULL REFERENCES metadata_inputs(title_id) ON DELETE CASCADE,
             provider TEXT NOT NULL,

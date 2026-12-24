@@ -13,12 +13,13 @@ namespace Cinplex.Server.Home;
 
 // Только обычный запуск из трея передаёт системные источники. Тестовые
 // приложения и стенды не видят сеть ноутбука и не спрашивают разрешений.
-internal sealed record HomeRuntime(Func<NetworkSnapshot> Snapshot, Func<FirewallState> Firewall)
+internal sealed record HomeRuntime(Func<NetworkSnapshot> Snapshot, Func<FirewallState> Firewall,
+    Func<string, Task>? Request = null)
 {
-    internal static readonly HomeRuntime Windows = new(HomeBinding.Snapshot, TvFirewall.Check);
+    internal static readonly HomeRuntime Windows = new(HomeBinding.Snapshot, TvFirewall.Check, TvFirewall.RequestAsync);
 }
 
-internal enum TvAction { None, Firewall, Private, Choose, Pair }
+internal enum TvAction { None, Firewall, Private, Choose }
 internal sealed record TvStatus(string Text, TvAction Action = TvAction.None, NetworkProfile? Network = null);
 
 // Отдельный Kestrel в процессе трея. Никогда не регистрирует Razor,
@@ -41,6 +42,7 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
     private readonly string serviceName = $"Cinplex-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4))}";
     internal string? DiscoveryName => publisher?.Running == true ? serviceName : null;
     internal bool Enabled { get; private set; }
+    internal bool FirewallRequested { get; private set; }
     internal TvStatus Status { get; private set; } = new("Доступ с ТВ отключён.");
     internal Action<TvStatus>? RequestPermission { get; set; }
     internal NetworkChoice[] Choices { get; private set; } = [];
@@ -54,12 +56,16 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
     {
         Reports.NetworkStatus = () => new
         {
-            enabled = Enabled, https = Address != null, discovery = DiscoveryName != null,
-            networks = Choices.Length, firewall = firewall?.ToString(), action = Status.Action.ToString()
+            enabled = Enabled,
+            https = Address != null,
+            discovery = DiscoveryName != null,
+            networks = Choices.Length,
+            firewall = firewall?.ToString(),
+            action = Status.Action.ToString()
         };
         if (runtime != null)
         {
-            (Enabled, preferred) = store.Settings();
+            (Enabled, preferred, FirewallRequested) = store.Settings();
             if (Enabled)
                 Status = new("Проверяем подключение для ТВ…");
             if (runtime == HomeRuntime.Windows)
@@ -98,7 +104,7 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
             if (choice != null && !runtime.Snapshot().Choices.Any(c => c.Binding == choice))
                 return false;
             var adapter = choice?.Adapter ?? preferred;
-            store.RememberSettings(true, adapter);
+            store.RememberSettings(true, adapter, FirewallRequested);
             preferred = adapter;
             Enabled = true;
             if (choice != null)
@@ -205,6 +211,14 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
                 FirewallState.Blocked => new("Подключения запрещены брандмауэром или политикой Windows. Запреты не изменены."),
                 _ => new("Не удалось проверить разрешения брандмауэра Windows. Повторим автоматически.")
             };
+            if (Status.Action == TvAction.Firewall && !folders.Development && !FirewallRequested &&
+                RequestPermission is { } request)
+            {
+                // После отмены в Windows повтор возможен только из панели, в том числе после перезапуска.
+                store.RememberSettings(true, preferred, firewallRequested: true);
+                FirewallRequested = true;
+                request(Status);
+            }
             return;
         }
 
@@ -220,9 +234,7 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
 
         Status = DiscoveryName == null && !IPAddress.IsLoopback(next.Listen)
             ? new("HTTPS включён. Восстанавливаем автопоиск…")
-            : Access.Devices.Length == 0
-                ? new("Сервер готов. Подключите первый ТВ и сверьте код.", TvAction.Pair)
-                : new("Доступ для ТВ включён.");
+            : new("Доступ для ТВ включён.");
     }
 
     internal async Task RefreshAsync(CancellationToken token)
@@ -251,7 +263,7 @@ internal sealed class HomeNetwork(FolderStore folders, LibraryStore library, Sca
         try
         {
             if (runtime != null && !stopping)
-                store.RememberSettings(false, preferred);
+                store.RememberSettings(false, preferred, FirewallRequested);
             Enabled = false;
             selected = null;
             Choices = [];

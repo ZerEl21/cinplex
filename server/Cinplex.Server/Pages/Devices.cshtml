@@ -95,7 +95,8 @@
                         }
                         else
                         {
-                            <button name="action" value="firewall">Разрешить подключение ТВ…</button>
+                            <button name="action" value="firewall">@(Model.Home.FirewallRequested
+                                ? "Повторить запрос разрешения" : "Разрешить подключение ТВ…")</button>
                         }
                     </form>
                 }

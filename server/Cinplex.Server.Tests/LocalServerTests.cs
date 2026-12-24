@@ -62,7 +62,7 @@ public sealed class LocalServerTests
         using var database = await client.GetAsync("/cinplex.db");
         Assert.AreEqual(HttpStatusCode.NotFound, database.StatusCode);
 
-        foreach (var handler in new[] { "Browse", "Add", "SetEnabled", "Remove", "Scan", "Interval" })
+        foreach (var handler in new[] { "Browse", "Add", "SetEnabled", "Remove", "Scan", "RefreshMetadata", "Interval" })
         {
             using var invalid = await client.PostAsync("/?handler=" + handler, null);
             Assert.AreEqual(HttpStatusCode.BadRequest, invalid.StatusCode);
@@ -96,6 +96,8 @@ public sealed class LocalServerTests
         Assert.Contains("Папок пока нет", preview);
         var added = await Submit("Add", ("FolderPath", path));
         Assert.Contains(path, added);
+        Assert.Contains("Обновить метаданные", added);
+        Assert.Contains("Подключите сервис метаданных", await Submit("RefreshMetadata"));
         Assert.Contains("Доступна", await WaitForScan(client, "/"));
         Assert.AreNotEqual(revision, await client.GetStringAsync("/library-version"));
         var disabled = await Submit("SetEnabled", ("id", "1"), ("enabled", "false"));

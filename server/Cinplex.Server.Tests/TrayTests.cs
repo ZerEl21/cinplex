@@ -11,6 +11,43 @@ public sealed class TrayTests
 {
     [STATestMethod]
     [Timeout(30000)]
+    public void InstallOpensOnePanelAndCancellationSurvivesRestart()
+    {
+        using var temp = new TestFolders();
+        var binding = new HomeBinding(IPAddress.Loopback, IPAddress.Loopback, 32, 0);
+        var requests = new List<string>();
+        var runtime = new HomeRuntime(() => new([new(binding, "Wi-Fi", "Тест")]),
+            () => FirewallState.NeedsPermission, argument =>
+            {
+                requests.Add(argument);
+                return Task.CompletedTask;
+            });
+        var opened = new List<string>();
+        foreach (var install in new[] { true, false })
+        {
+            using var tray = new TrayContext(opened.Add);
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            var start = Environment.TickCount64;
+            var waiting = false;
+            timer.Tick += (_, _) =>
+            {
+                waiting = tray.StatusText.Contains("брандмауэра");
+                if (waiting || Environment.TickCount64 - start > 10000)
+                {
+                    timer.Stop();
+                    tray.ExitThread();
+                }
+            };
+            timer.Start();
+            Program.Run(temp.Data, tray, runtime, openPanel: install);
+            Assert.IsTrue(waiting);
+            Assert.AreEqual(TvFirewall.Argument, requests.Single());
+            Assert.AreEqual("/", new Uri(opened.Single()).AbsolutePath);
+        }
+    }
+
+    [STATestMethod]
+    [Timeout(30000)]
     public void RestartFromTrayRestoresAccessWithoutOpeningPanel()
     {
         using var temp = new TestFolders();

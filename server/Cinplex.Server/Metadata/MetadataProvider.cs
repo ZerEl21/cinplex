@@ -15,6 +15,7 @@ internal sealed record MetadataRequest(TitleQuery Title, ExternalId? KnownId, st
     // Только внутри одной попытки проверки TMDB. В очередь и в URL не попадают.
     internal SeriesRequest? Series { get; init; }
     internal bool Gallery { get; init; }
+    internal bool ConfirmFilm { get; init; }
     internal bool CanCheckTypes { get; init; }
     internal CheckFilmTypes? FilmTypes { get; init; }
 }

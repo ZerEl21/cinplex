@@ -66,7 +66,7 @@ public sealed partial class TmdbTests
     }
 
     [TestMethod]
-    [DataRow("partial", "KU", 7)]
+    [DataRow("partial", "PK", 6)]
     [DataRow("summary", "PK", 6)]
     [DataRow("ready", "TMDB", 3)]
     [DataRow("primary", "PK", 6)]

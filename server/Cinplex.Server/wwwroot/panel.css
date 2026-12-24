@@ -178,6 +178,10 @@ footer { color: #9495a8; font-size: 14px; justify-content: center; padding: 24px
 .scan { background: transparent; padding: 8px; color: #c1c1d2; gap: 6px; }
 .scan svg, .crumbs svg { width: 17px; height: 17px; }
 .scan:hover { color: white; background: #ffffff12; }
+.folder-heading, .folder-actions { flex-wrap: wrap; gap: 4px 12px; }
+.folder-actions { display: flex; align-items: center; }
+.folder-actions button:disabled { opacity: .6; cursor: default; background: transparent; }
+.metadata-progress:not(:empty) { margin-top: 6px; }
 .scan-info { flex-wrap: wrap; font-size: 13px; font-weight: 400; color: var(--subtle); }
 .scan-info > * + *::before { content: "·"; padding: 0 6px; color: #818297; }
 .location + .scan-info { margin-top: 4px; }
@@ -368,6 +372,8 @@ footer { color: #9495a8; font-size: 14px; justify-content: center; padding: 24px
 .management > .heading, .key-form { margin-top: 20px; }
 .key-form .controls { margin-top: 4px; }
 .key-form a { padding-inline: 0; }
+.provider-key:not(.revealed) { -webkit-text-security: disc; }
+.provider-key::placeholder { -webkit-text-security: none; }
 .show-key { padding-inline: 12px; flex-shrink: 0; }
 .actions { display: flex; align-items: center; }
 .update-modes button { font-size: 14px; padding: 8px 14px; }

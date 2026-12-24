@@ -26,15 +26,57 @@
         <div id="error" role="alert">@Model.Error</div>
     </form>
     <div class="list" data-library data-revision="@Model.Revision">
-        <div class="heading">
+        <div class="heading folder-heading">
             <h2>Список папок <span>@Model.Sources.Count</span></h2>
             @if (Model.Sources.Any(source => source.Folder.Enabled))
             {
-                <form method="post" asp-page-handler="Scan">
-                    <button class="scan"><svg aria-hidden="true"><use href="#refresh"/></svg>Сканировать@(Model.Sources.Count > 1 ? " все" : "")</button>
-                </form>
+                <div class="folder-actions">
+                    <form method="post" asp-page-handler="Scan">
+                        <button class="scan"><svg aria-hidden="true"><use href="#refresh"/></svg>Сканировать@(Model.Sources.Count > 1 ? " все" : "")</button>
+                    </form>
+                    <form method="post" asp-page-handler="RefreshMetadata">
+                        <button class="scan" id="refresh-metadata" disabled="@(Model.Refresh.Busy || !Model.Refresh.Connected)"
+                                title="Заново найти фильмы и сериалы и загрузить названия и изображения для всей библиотеки">Обновить метаданные</button>
+                    </form>
+                </div>
             }
         </div>
+        @if (Model.Sources.Any(source => source.Folder.Enabled))
+        {
+            var progress = Model.Refresh;
+            <div class="scan-info metadata-progress" role="status" data-busy="@(progress.Busy ? "true" : "false")">
+                @if (!progress.Connected)
+                {
+                    <a asp-page="/Settings">Подключите сервис метаданных в настройках</a>
+                }
+                else if (Model.NothingToRefresh)
+                {
+                    <span>Пока нет фильмов и сериалов для обновления</span>
+                }
+                else if (progress.Total > 0)
+                {
+                    <span>@(progress.Busy ? "Обновляем метаданные" : "Обновление метаданных завершено")</span>
+                    <span>Обработано @(progress.Total - progress.Pending) из @progress.Total</span>
+                    <span>Обновлено @progress.Updated</span>
+                    @if (progress.Ambiguous > 0)
+                    {
+                        <span>Неоднозначных совпадений @progress.Ambiguous</span>
+                    }
+                    @if (progress.Total - progress.Pending - progress.Updated - progress.Ambiguous is > 0 and var missed)
+                    {
+                        <span>Без совпадения @missed</span>
+                    }
+                    @if (progress.Busy && progress.Limited)
+                    {
+                        <span>Часть запросов ждёт восстановления квоты</span>
+                    }
+                    else if (progress.Busy && progress.Retry)
+                    {
+                        <span>Часть запросов отложена, проверьте подключения</span>
+                    }
+                }
+            </div>
+        }
         @if (Model.Sources.Count == 0)
         {
             <div class="empty">

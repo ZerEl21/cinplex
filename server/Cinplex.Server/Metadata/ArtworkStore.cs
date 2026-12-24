@@ -7,7 +7,7 @@ namespace Cinplex.Server.Metadata;
 
 internal sealed record ArtworkGallery(string Provider, string Id, DateTime Until, ArtworkCandidate[] Candidates) : MetadataResult;
 internal sealed record ArtworkChoice(ArtworkRole Role, long Episode, string Provider, int Score,
-    string Key, string Hash, DateTime Refresh, DateTime Until, string? Language)
+    string Key, string Hash, DateTime Refresh, DateTime Until, string? Language, long Fetched = 0)
 {
     internal static string HashUrl(string url) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
 }
@@ -15,7 +15,7 @@ internal sealed record ArtworkChoice(ArtworkRole Role, long Episode, string Prov
 internal sealed record ArtworkJob(long Title, int Season, long Generation, long Revision, int Failures, int SelectionVersion,
     MetadataSnapshot[] Links, ArtworkGallery[] Galleries, List<ArtworkChoice> Choices,
     Dictionary<string, long> Settings, EpisodeFile[] Files, EpisodeBinding[] Bindings, SeriesInfo? Series,
-    DateTime Until, string? SeasonSource, ExternalId? KpId)
+    DateTime Until, string? SeasonSource, ExternalId? KpId, long? ManualUtc = null)
 {
     // У старой галереи сериала Primary = false даже для основной афиши.
     // Среди трёх сохранённых кандидатов её может вообще не быть.
@@ -70,7 +70,7 @@ internal sealed partial class MetadataStore
     }
 
     private static void ScheduleSeasonArtwork(SqliteCommand command, long title, string source, int season,
-        SeasonSnapshot snapshot, EpisodeBinding[] bindings)
+        SeasonSnapshot snapshot, EpisodeBinding[] bindings, bool rebound)
     {
         ScheduleArtwork(command, title, season);
         Execute(command, "DELETE FROM artwork_galleries WHERE title_id = $id AND season = $season",
@@ -80,9 +80,10 @@ internal sealed partial class MetadataStore
         var valid = pictures.Where(p => p.Role == ArtworkRole.Still).ToDictionary(p => p.Episode, p => ArtworkChoice.HashUrl(p.Url));
         Execute(command, """
             DELETE FROM artwork_files WHERE title_id = $id AND season = $season
-                AND (provider <> $source OR (role = 'Still' AND NOT EXISTS (
+                AND (provider <> $source OR ($rebound AND role = 'Still' AND NOT EXISTS (
                     SELECT 1 FROM json_each($valid) WHERE key = CAST(episode_id AS TEXT) AND value = url_hash)))
-            """, ("$id", title), ("$season", season), ("$source", source), ("$valid", JsonSerializer.Serialize(valid)));
+            """, ("$id", title), ("$season", season), ("$source", source), ("$valid", JsonSerializer.Serialize(valid)),
+            ("$rebound", rebound));
         if (snapshot.Posters == null)
             return; // Снимок 5.3 без графики.
         Prepare(command, "SELECT external_id FROM metadata_links WHERE title_id = $id AND provider = $source",
@@ -110,9 +111,12 @@ internal sealed partial class MetadataStore
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         Prepare(command, """
-            SELECT j.title_id, j.season, i.generation, j.revision, j.failures, j.selection_version
+            SELECT j.title_id, j.season, i.generation, j.revision, j.failures, j.selection_version, j.manual_utc
             FROM artwork_jobs j JOIN metadata_inputs i ON i.title_id = j.title_id
             WHERE i.active AND i.dirty = 0 AND i.rules_version = $rules AND j.next_utc <= $now
+              AND NOT EXISTS (SELECT 1 FROM metadata_refresh r WHERE r.title_id = j.title_id AND r.state = 'Queued')
+              AND NOT EXISTS (SELECT 1 FROM metadata_jobs p WHERE p.title_id = j.title_id AND p.manual
+                  AND (p.kind = 'Title' OR (p.kind = 'Season' AND p.season = j.season)))
               AND EXISTS (SELECT 1 FROM metadata_links l JOIN metadata_snapshots s
                   ON s.provider = l.provider AND s.external_id = l.external_id AND s.id_namespace = l.id_namespace
                   AND s.object_type = l.object_type AND s.role = 'Title' AND s.language = l.language
@@ -131,6 +135,7 @@ internal sealed partial class MetadataStore
         var revision = row.GetInt64(3);
         var failures = row.GetInt32(4);
         var selectionVersion = row.GetInt32(5);
+        long? manual = row.IsDBNull(6) ? null : row.GetInt64(6);
         row.Close();
         var links = movies!.Providers.Select(p => ReadLink(command, title, now, p.Name).Snapshot)
             .OfType<MetadataSnapshot>().ToArray();
@@ -179,18 +184,18 @@ internal sealed partial class MetadataStore
             kp = new(MovieLookup.KpId, galleryId);
         var choices = new List<ArtworkChoice>();
         Prepare(command, """
-            SELECT role, episode_id, provider, score, file_key, url_hash, refresh_utc, expires_utc, language
+            SELECT role, episode_id, provider, score, file_key, url_hash, refresh_utc, expires_utc, language, fetched_utc
             FROM artwork_files WHERE title_id = $id AND season = $season AND expires_utc > $now
             """, ("$id", title), ("$season", season), ("$now", now.Ticks));
         using (var rows = command.ExecuteReader())
             while (rows.Read())
                 choices.Add(new(Enum.Parse<ArtworkRole>(rows.GetString(0)), rows.GetInt64(1), rows.GetString(2),
                     rows.GetInt32(3), rows.GetString(4), rows.GetString(5), new(rows.GetInt64(6), DateTimeKind.Utc),
-                    new(rows.GetInt64(7), DateTimeKind.Utc), rows.IsDBNull(8) ? null : rows.GetString(8)));
+                    new(rows.GetInt64(7), DateTimeKind.Utc), rows.IsDBNull(8) ? null : rows.GetString(8), rows.GetInt64(9)));
         var files = links[0].Kind == "Series" ? ReadFiles(command, title).Select(f => f.File).ToArray() : [];
         return new(title, season, generation, revision, failures, selectionVersion, links, galleries.ToArray(), choices,
             ArtworkSettings(command), files, bindings, source == null ? null : ReadSeries(command, title, source),
-            until, source, kp);
+            until, source, kp, manual);
     }
 
     internal bool ArtworkCurrent(ArtworkJob job, DateTime now, Action<SqliteCommand>? write = null)
@@ -240,7 +245,7 @@ internal sealed partial class MetadataStore
     internal bool FinishArtwork(ArtworkJob job, DateTime now, DateTime next, bool failed, int version = ArtworkVersion) =>
         ArtworkCurrent(job, now, command => Execute(command, """
             UPDATE artwork_jobs SET next_utc = $next, failures = $failures, revision = revision + 1,
-                selection_version = $version
+                selection_version = $version, manual_utc = CASE WHEN $failures > 0 THEN manual_utc END
             WHERE title_id = $id AND season = $season
             """, ("$id", job.Title), ("$season", job.Season), ("$next", next.Ticks),
             ("$failures", failed ? Math.Min(job.Failures + 1, 10) : 0), ("$version", version)));

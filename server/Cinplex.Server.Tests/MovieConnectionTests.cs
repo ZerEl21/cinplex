@@ -29,6 +29,7 @@ public sealed class MovieConnectionTests
         internal readonly Clock Clock = new();
         internal readonly ConcurrentQueue<(string Name, string Path)> Requests = new();
         internal int Balance = 200;
+        internal Func<Task<HttpResponseMessage>>? CheckUnofficial;
         internal Func<string, string, CancellationToken, Task<HttpResponseMessage>>? Answer;
 
         private sealed class Handler(Api api, string name) : HttpMessageHandler
@@ -57,7 +58,7 @@ public sealed class MovieConnectionTests
                 if (path == "token")
                     return Task.FromResult(Json(new { requestsLimit = 200, requestsRemaining = api.Balance, ttl = 7200 }));
                 if (path == "films/301")
-                    return Task.FromResult(Json(new { kinopoiskId = 301 }));
+                    return api.CheckUnofficial?.Invoke() ?? Task.FromResult(Json(new { kinopoiskId = 301 }));
                 api.Requests.Enqueue((name, path));
                 return api.Answer?.Invoke(name, path, token) ?? Task.FromResult(AnswerMovie(name, path));
             }
@@ -495,6 +496,37 @@ public sealed class MovieConnectionTests
     }
 
     [TestMethod]
+    public async Task UnofficialCheckDistinguishesTimeoutFromRejectedKeyWithoutReplacingCredentials()
+    {
+        using var index = new Index();
+        var api = new Api();
+        using var services = api.Build(index.Store);
+        var provider = services.Backup;
+        var key = Secret + Ku;
+        api.CheckUnofficial = () => throw new TaskCanceledException();
+        Assert.AreEqual(Problem.Timeout, await provider.CheckAsync(key, default));
+        Assert.IsFalse(provider.Info.Saved);
+        api.CheckUnofficial = null;
+        await Connect(provider);
+        var original = provider.Info;
+        foreach (var (status, problem) in new[]
+        {
+            (HttpStatusCode.GatewayTimeout, Problem.Timeout),
+            (HttpStatusCode.BadGateway, Problem.ServiceUnavailable),
+            (HttpStatusCode.Unauthorized, Problem.Key)
+        })
+        {
+            api.CheckUnofficial = () => Task.FromResult(new HttpResponseMessage(status));
+            Assert.AreEqual(problem, await provider.CheckAsync(key + "-new", default));
+            Assert.AreEqual(original, provider.Info);
+            Assert.AreEqual(key, provider.ReadKeyForPanel());
+        }
+        api.CheckUnofficial = () => Task.FromResult(new HttpResponseMessage(HttpStatusCode.GatewayTimeout));
+        Assert.AreEqual(Problem.Timeout, await provider.CheckAsync(null, default));
+        Assert.AreEqual(Problem.Offline, provider.Info.Problem);
+    }
+
+    [TestMethod]
     public async Task LocalFormsProtectSecretsAndPreserveSettingsAcrossRestarts()
     {
         using var index = new Index();
@@ -508,7 +540,9 @@ public sealed class MovieConnectionTests
             var html = await client.GetStringAsync("/settings");
             Assert.Contains("ПоискКино", WebUtility.HtmlDecode(html));
             Assert.Contains("Kinopoisk API Unofficial", html);
-            Assert.Contains("type=\"password\"", html);
+            Assert.DoesNotContain("type=\"password\"", html);
+            Assert.DoesNotContain("new-password", html);
+            Assert.AreEqual(3, Regex.Matches(html, """<input type="text" class="provider-key"[^>]+autocomplete="off" """).Count);
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
             Assert.IsNotEmpty(token);
             async Task<string> Post(string name, string action, string? key = null)
@@ -530,7 +564,16 @@ public sealed class MovieConnectionTests
             Assert.IsFalse(settings.Translations.Enabled);
             await Post(TranslationLookup.Source, "enable");
             Assert.IsTrue(settings.Translations.Enabled);
-            Assert.Contains("Подключено", await Post(Ku, "save", Secret + Ku));
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+            api.CheckUnofficial = () => Task.FromResult(new HttpResponseMessage(HttpStatusCode.GatewayTimeout));
+            using (var error = System.Text.Json.JsonDocument.Parse(await Post(Ku, "save", Secret + Ku)))
+                Assert.Contains("не ответил вовремя", error.RootElement.GetProperty("error").GetString()!);
+            Assert.IsFalse(settings.Backup.Info.Saved);
+            api.CheckUnofficial = null;
+            using (var success = System.Text.Json.JsonDocument.Parse(await Post(Ku, "save", Secret + Ku)))
+                Assert.AreEqual(Ku, success.RootElement.GetProperty("updated").GetString());
+            client.DefaultRequestHeaders.Accept.Clear();
+            Assert.Contains("Подключено", WebUtility.HtmlDecode(await client.GetStringAsync("/settings")));
             Assert.Contains("Основной источник", await Post(Pk, "save", Secret + Pk));
             var version = settings.Primary.Revision;
             Assert.Contains("Прежний ключ сохранён", await Post(Pk, "save", Secret + "-wrong"));

@@ -14,6 +14,8 @@ public sealed partial class TmdbTests
             return path.Contains("/search/") ? Json(Search(80)) : Json(YearlessDetails());
         if (source == Pk)
         {
+            if (mode == "unique" && path.EndsWith("/42"))
+                return YearlessKp(Pk, path);
             var film = new
             {
                 id = 42,
@@ -39,7 +41,8 @@ public sealed partial class TmdbTests
                     page = 2,
                     pages = 2,
                     total = mode == "changed" ? 6 : 5,
-                    docs = new object[] { mode == "duplicate" ? film : other }
+                    docs = new object[] { mode == "unique" ? new { id = 43, type = "movie", name = "Other" } :
+                        mode == "duplicate" ? film : other }
                 });
             }
             return Json(new
@@ -84,6 +87,36 @@ public sealed partial class TmdbTests
         disc.Stream("00001");
         disc.Write("00020", ("00001", 0, 6617861 * 45));
         index.Scan(1);
+    }
+
+    [TestMethod]
+    [DataRow("unique", true)]
+    [DataRow("video", false)]
+    [DataRow("changed", false)]
+    [DataRow("duplicate", false)]
+    [DataRow("tooManyPages", false)]
+    [DataRow("outage", false)]
+    public async Task WideConfirmationWithoutUnofficialRequiresOneExactFilm(string mode, bool accepted)
+    {
+        using var index = new Index();
+        ScanYearlessDisc(index);
+        var api = new Fixture { Respond = (name, path) => WideSearch(mode, name, path) };
+        using var clients = api.Build(index.Store);
+        Assert.IsNull(await clients.Tmdb.CheckAsync(Key, default));
+        Assert.IsNull(await clients.Primary.CheckAsync(Key, default));
+        api.Requests.Clear();
+        var store = new MetadataStore(index.Store, Tm, clients);
+        store.Reconcile(default);
+        var job = store.Take(DateTime.UtcNow, clients.Tmdb.Revision!.Value)!;
+        var found = (NeedsConfirmation)await clients.Tmdb.FetchAsync(job.Request, default);
+        var result = await clients.ConfirmAsync(job.Request, found.Movie, default);
+        Assert.AreEqual(accepted, result is ConfirmedMovie);
+        Assert.AreEqual(mode == "outage", result is RetryLater);
+        Assert.IsTrue(store.Complete(job, result, DateTime.UtcNow, clients.Tmdb));
+        Assert.AreEqual(accepted, index.Movie.Title.Year.HasValue);
+        Assert.IsFalse(api.Requests.Any(r => r.Source == Ku));
+        Assert.Contains("limit=250", api.Requests.First(r => r.Source == Pk).Path);
+        Assert.AreEqual(mode != "tooManyPages", api.Requests.Any(r => r.Path.Contains("page=2")));
     }
 
     [TestMethod]

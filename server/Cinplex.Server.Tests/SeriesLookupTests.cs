@@ -16,8 +16,11 @@ public sealed partial class TmdbTests
     [DataRow("names", true)]
     [DataRow("id", true)]
     [DataRow("episodes", true)]
-    [DataRow("same", false)]
-    [DataRow("template", false)]
+    [DataRow("same", true)]
+    [DataRow("template", true)]
+    [DataRow("missingPosition", false)]
+    [DataRow("noTotal", false)]
+    [DataRow("noImdb", false)]
     [DataRow("competition", false)]
     [DataRow("partial", false)]
     [DataRow("wrongSeason", false)]
@@ -45,7 +48,8 @@ public sealed partial class TmdbTests
             "template" => $"Серия {n}",
             _ => null
         };
-        var query = SeriesQuery(input, new(season, [1], 0, Label(1), Year: 2021), new(season, [2], 0, Label(2), Year: 2021));
+        var query = SeriesQuery(input, new(season, [1], 0, Label(1), Year: 2021),
+            new(season, [mode == "missingPosition" ? 15 : 2], 0, Label(2), Year: 2021));
         var paths = new List<string>();
         var result = await SeriesLookup.FindAsync(Tm, query, path =>
         {
@@ -54,10 +58,18 @@ public sealed partial class TmdbTests
                 return Reply(mode switch
                 {
                     "competition" => TvSearch(Tv(), Tv(81, 2004)),
+                    "noTotal" => new { total_pages = 1, results = new[] { Tv() } },
                     "partial" => new { total_pages = 2, total_results = 21, results = new[] { Tv() } },
                     _ => TvSearch(Tv())
                 });
-            return Reply(path.Contains("/season/") ? TvSeason(6) : mode == "wrongType" ? Details() : Tv());
+            return Reply(path.Contains("/season/") ? TvSeason(6) : mode == "wrongType" ? Details() :
+                mode == "noImdb" ? new
+                {
+                    id = 80,
+                    original_name = "Orbit",
+                    first_air_date = "2018-01-01",
+                    seasons = new[] { new { season_number = 6 } }
+                } : Tv());
         });
         Assert.AreEqual(accepted, result is MatchedSeries);
         Assert.IsTrue(paths.All(p => !p.Contains("2021")));
@@ -68,7 +80,7 @@ public sealed partial class TmdbTests
         if (mode == "episodes")
             Assert.AreEqual("Episodes", ((MatchedSeries)result).Info.Basis);
         if (mode is "same" or "template")
-            Assert.IsFalse(paths.Any(p => p.Contains("/season/")));
+            Assert.AreEqual("OriginalSeason", ((MatchedSeries)result).Info.Basis);
     }
 
     [TestMethod]
@@ -110,7 +122,7 @@ public sealed partial class TmdbTests
     public async Task SeriesLateDistinctTitleCanProveIdentityWithoutAnotherSeasonRequest()
     {
         using var index = new Index();
-        index.Add(1, "Orbit.S06E01.Рассвет.mkv");
+        index.Add(1, "Орбита.S06E01.Рассвет.mkv");
         index.Scan(1);
         var api = new Fixture { Respond = (source, path) => SeriesAnswer(source, path) };
         using var clients = api.Build(index.Store);
@@ -118,14 +130,20 @@ public sealed partial class TmdbTests
         api.Requests.Clear();
         var store = new MetadataStore(index.Store, Tm, clients);
         store.Reconcile(default);
-        Assert.IsNull(store.Take(DateTime.UtcNow, clients.Tmdb.Revision!.Value));
-        index.Add(1, "Orbit.S06E02.Встреча.mkv");
+        var first = store.Take(DateTime.UtcNow, clients.Tmdb.Revision!.Value)!;
+        var candidate = (NeedsSeriesConfirmation)await clients.Tmdb.FetchAsync(first.Request, default);
+        Assert.IsTrue(store.Complete(first, await clients.ConfirmSeriesAsync(first.Request, candidate.Candidate, default),
+            DateTime.UtcNow, clients.Tmdb));
+        Assert.IsNull(index.Show.Title.Credits?.Name);
+        api.Requests.Clear();
+        index.Add(1, "Орбита.S06E02.Встреча.mkv");
         index.Scan(1);
+        store.Reconcile(default);
         await RunSeries(index, clients);
         Assert.AreEqual("Орбита", index.Show.Title.Name);
         Assert.HasCount(3, api.Requests);
         Assert.AreEqual(1, api.Requests.Count(r => r.Path.Contains("/season/6?")));
-        File.Delete(Path.Combine(index.Root(1), "Orbit.S06E02.Встреча.mkv"));
+        File.Delete(Path.Combine(index.Root(1), "Орбита.S06E02.Встреча.mkv"));
         index.Scan(1);
         store.Reconcile(default);
         Assert.IsNull(index.Show.Title.Credits?.Name);
@@ -136,8 +154,8 @@ public sealed partial class TmdbTests
     public async Task SeriesOnlyTwoKinopoiskClientsDoNotConfirmOneName()
     {
         using var index = new Index();
-        index.Add(1, "Orbit.S06E02.2021.GroupTag.mkv");
-        index.Add(1, "Orbit.S06E03.2021.GroupTag.mkv");
+        index.Add(1, "Орбита.S06E02.2021.GroupTag.mkv");
+        index.Add(1, "Орбита.S06E03.2021.GroupTag.mkv");
         index.Scan(1);
         var api = new Fixture { Respond = (source, path) => SeriesAnswer(source, path) };
         using var clients = api.Build(index.Store);

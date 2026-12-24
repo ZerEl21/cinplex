@@ -54,84 +54,46 @@ internal sealed class TrayContext(Action<string> openPanel, bool development = f
         };
     }
 
-    internal void ShowTv(HomeNetwork home, string devices)
+    internal void ShowTv(HomeNetwork home, Func<string, Task>? request)
     {
-        TvStatus? shown = null;
         var busy = false;
-        var offered = new HashSet<TvAction>();
-        home.RequestPermission = status => Menu.BeginInvoke(async () => await Handle(status));
-        tray.BalloonTipClicked += async (_, _) =>
+        if (request != null)
         {
-            if (home.Status.Action == TvAction.Private)
-                await Handle(home.Status);
-            else
-                openPanel(devices);
-        };
-        tvTimer.Tick += async (_, _) =>
-        {
-            var status = home.Status;
-            if (busy || shown == status)
-                return;
-            shown = status;
-            tray.Text = Caption + "\n" + status.Text;
-            if (status.Action == TvAction.None || !offered.Add(status.Action))
-                return;
-            if (status.Action == TvAction.Private)
-                tray.ShowBalloonTip(6000, Caption, status.Text + " Нажмите для подробностей.", ToolTipIcon.Info);
-            else
-                await Handle(status);
-        };
-        tvTimer.Start();
-
-        async Task Handle(TvStatus status)
-        {
-            if (busy || home.Status != status)
-                return;
-            busy = true;
-            try
+            home.RequestPermission = status => Menu.BeginInvoke(async () =>
             {
-                string argument;
-                string prompt;
-                switch (status.Action)
-                {
-                    case TvAction.Firewall:
-                        prompt = "Чтобы телевизор находил сервер и открывал медиатеку, разрешите подключения к Cinplex " +
-                            "в брандмауэре Windows. Только из локальной подсети в частных сетях. Панель останется на компьютере.\n\n" +
-                            "Разрешить? Windows запросит права администратора для добавления правил.";
-                        argument = TvFirewall.Argument;
-                        break;
-                    case TvAction.Private when status.Network is { } network:
-                        prompt = $"Windows считает сеть «{network.Name}» общедоступной. В кафе или гостинице оставьте её такой.\n\n" +
-                            "Если это ваша сеть, можно сделать её частной. Это затронет и другие приложения Windows. " +
-                            "Запросить смену профиля?";
-                        argument = NetworkProfiles.PrivateArgument + network.Id;
-                        break;
-                    case TvAction.Pair:
-                        if (Ask("Сервер готов. Подключить телевизор сейчас?\n\n" +
-                            "Откроется приглашение на три минуты. Сравните четыре цифры на компьютере и ТВ."))
-                        {
-                            home.Access.Invite();
-                            openPanel(devices);
-                        }
-                        return;
-                    default:
-                        home.Recheck();
-                        openPanel(devices);
-                        return;
-                }
-                if (!Ask(prompt) || home.Status != status)
+                if (busy || home.Status != status)
                     return;
-                var accepted = await TvFirewall.RequestAsync(argument);
-                home.Recheck();
-                if (!accepted && !Menu.IsDisposed)
-                    tray.ShowBalloonTip(6000, Caption,
-                        "Разрешение не получено. Повторите в настройках домашней сети.", ToolTipIcon.Info);
-            }
-            finally { busy = false; }
+                var argument = status.Action switch
+                {
+                    TvAction.Firewall => TvFirewall.Argument,
+                    TvAction.Private when status.Network is { } network => NetworkProfiles.PrivateArgument + network.Id,
+                    _ => null
+                };
+                if (argument == null)
+                    return;
+                busy = true;
+                try { await request(argument); }
+                finally
+                {
+                    busy = false;
+                    home.Recheck();
+                }
+            });
+            // Сеть могла определиться до создания значка в трее.
+            home.Recheck();
         }
 
-        bool Ask(string text) => MessageBox.Show(text, Caption,
-            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        string? shown = null;
+        tvTimer.Tick += (_, _) =>
+        {
+            var text = home.Status.Text;
+            if (shown != text)
+            {
+                tray.Text = Caption + "\n" + text;
+                shown = text;
+            }
+        };
+        tvTimer.Start();
     }
 
     public Task<string?> PickFolderAsync(CancellationToken token) =>

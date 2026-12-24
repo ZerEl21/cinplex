@@ -55,6 +55,28 @@ public sealed class HomeStartupTests
     }
 
     [TestMethod]
+    public void UpgradeKeepsNetworkSelectionAndExplicitOff()
+    {
+        using var temp = new TestFolders();
+        var folders = new FolderStore(temp.Data);
+        using (var db = folders.Open())
+        using (var command = db.CreateCommand())
+        {
+            command.CommandText = """
+                ALTER TABLE home_settings DROP COLUMN firewall_requested;
+                INSERT INTO home_settings(id, enabled, adapter) VALUES(1, 0, $adapter);
+                """;
+            command.Parameters.AddWithValue("$adapter", Wifi.Binding.Adapter.ToString());
+            command.ExecuteNonQuery();
+        }
+
+        var settings = new HomeStore(new FolderStore(temp.Data)).Settings();
+        Assert.IsFalse(settings.Enabled);
+        Assert.AreEqual(Wifi.Binding.Adapter, settings.Adapter);
+        Assert.IsFalse(settings.FirewallRequested);
+    }
+
+    [TestMethod]
     public async Task PrivateNetworkRecoversAndExplicitOffSurvivesRestart()
     {
         using var temp = new TestFolders();

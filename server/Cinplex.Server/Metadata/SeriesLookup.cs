@@ -126,7 +126,8 @@ internal static class SeriesLookup
                 candidates = await YearlessLookup.ReadPrimaryAsync(path, page, get, row => ReadShow(row, source), s => s.Fields.Id);
             else
             {
-                if (tm ? Number(page, "total_pages") is < 0 or > 1 || Number(page, "total_results") > count :
+                if (tm ? Number(page, "total_pages") is < 0 or > 1 || Number(page, "total_results") > count ||
+                    title.Year == null && (Number(page, "total_results") != count || count > 0 && Number(page, "total_pages") != 1) :
                     HasMore(page, count) || !pk && (count >= 20 || series.Verify) && Number(page, "total") != count)
                     return incomplete;
                 candidates = rows.EnumerateArray().Select(row => ReadShow(row, source)).ToArray();
@@ -175,7 +176,7 @@ internal static class SeriesLookup
                 summary?.Tmdb != null && summary.Tmdb != hit.Tmdb ||
                 summary?.Original != null && Key(summary.Original) != Key(hit.Original ?? ""))
                 return new NoMatch(Rejection.Conflict, Issue: MatchIssue.ExternalId);
-            if (hit.Year is null or < 1888 || title.Year != null && title.Year != hit.Year ||
+            if (hit.Year is null or < 1888 || hit.Year > DateTime.UtcNow.Year + 1 || title.Year != null && title.Year != hit.Year ||
                 summary?.Year != null && summary.Year != hit.Year)
                 return new NoMatch(Rejection.Conflict, Issue: MatchIssue.Year);
             if (!show.Has(title.Name) || title.Alternate != null && !show.Has(title.Alternate))
@@ -208,23 +209,32 @@ internal static class SeriesLookup
 
             if (basis == "Confirm" && !series.Verify)
             {
-                foreach (var group in series.Files.GroupBy(f => f.Season).Where(EpisodeMatcher.HasNames).Take(1))
+                // Достаточно одного подтверждающего сезона. Приоритет у
+                // проверяемых подписей. Остальные сезоны из сводки очередь
+                // получает отдельно, без длинной цепочки запросов на карточку.
+                var named = series.Files.GroupBy(f => f.Season).FirstOrDefault(EpisodeMatcher.HasNames);
+                var original = tm && selected != null && hit.Original != null && Key(title.Name) == Key(hit.Original)
+                    && hit.Imdb != null && numbers.All(available.Contains);
+                var number = named?.Key ?? numbers.FirstOrDefault(n => n > 0);
+                if (named != null || original && number > 0)
                 {
-                    var files = group.ToArray();
-                    var snapshot = seasons.SingleOrDefault(s => s.Number == group.Key);
+                    var files = series.Files.Where(f => f.Season == number).ToArray();
+                    var snapshot = seasons.SingleOrDefault(s => s.Number == number);
                     if (snapshot == null)
                     {
-                        var details = await FetchAsync(source, id, series with { Info = info, Season = group.Key }, get);
+                        var details = await FetchAsync(source, id, series with { Info = info, Season = number }, get);
                         if (details is not SeasonResult batch)
                             return details;
                         seasons.AddRange(batch.Seasons);
-                        snapshot = batch.Seasons.SingleOrDefault(s => s.Number == group.Key);
+                        snapshot = batch.Seasons.SingleOrDefault(s => s.Number == number);
                     }
-                    if (snapshot != null && EpisodeMatcher.ProvesSeries(files, snapshot))
+                    if (snapshot != null && named != null && EpisodeMatcher.ProvesSeries(files, snapshot))
                         info = info with { Basis = "Episodes" };
+                    else if (snapshot != null && original && number > 0 && EpisodeMatcher.SupportsSeries(files, snapshot))
+                        info = info with { Basis = "OriginalSeason" };
                 }
-                if (info.Basis == "Confirm" && (!tm || hit.Original == null || Key(title.Name) != Key(hit.Original) ||
-                    hit.Imdb == null || numbers.Any(n => !available.Contains(n))))
+                if (info.Basis == "Confirm" && (!tm || hit.Original == null || hit.Imdb == null ||
+                    numbers.Any(n => !available.Contains(n))))
                     return new NoMatch(Rejection.Incomplete, Issue: MatchIssue.Confirmation);
             }
             var fields = new MatchedTitle(new(space, id), Ru(hit.Name) ?? (hit.Name?.All(char.IsDigit) == true ? hit.Name : null),

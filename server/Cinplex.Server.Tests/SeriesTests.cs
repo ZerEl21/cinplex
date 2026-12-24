@@ -82,7 +82,7 @@ public sealed partial class TmdbTests
                 {
                     id = i,
                     type = "tv-series",
-                    name = i == 10 && mode == "rival" ? "Orbit" : "Other"
+                    name = i == 10 && mode == "rival" ? "Орбита" : "Other"
                 });
                 return Json(new { total = 1000, pages = 4, docs = entries });
             }
@@ -132,7 +132,7 @@ public sealed partial class TmdbTests
     {
         using var index = new Index();
         for (var n = 1; n <= 13; n++)
-            index.Add(1, $"Orbit.S06E{n:D2}.2021.GroupTag.mkv");
+            index.Add(1, $"Орбита.S06E{n:D2}.2021.GroupTag.mkv");
         index.Scan(1);
         var original = index.Show;
         Assert.IsNull(original.Title.Year);
@@ -166,7 +166,7 @@ public sealed partial class TmdbTests
         Assert.HasCount(mode == "partial" ? 7 : 5, api.Requests);
         var ids = show.Sources.Select(s => (s.Variant, s.EpisodeId)).ToArray();
         index.Restart();
-        index.Add(1, "Orbit.S06E14.2021.GroupTag.mkv");
+        index.Add(1, "Орбита.S06E14.2021.GroupTag.mkv");
         index.Scan(1);
         index.Scan(1);
         using var again = api.Build(index.Store);
