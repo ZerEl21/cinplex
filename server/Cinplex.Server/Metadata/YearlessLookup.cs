@@ -239,7 +239,9 @@ internal static class YearlessLookup
             Pictures = space == TmdbLookup.Source ? null : ArtworkLinks.Kinopoisk(details.Data, pk),
             Aliases = winner.SearchAliases
         };
-        if (byId || originalMatched && delta <= 120_000)
+        // Полная выдача уже проверена на тёзок, а длительность — на пределы
+        // 6 минут и 5%. Для точного оригинала TMDB с IMDb этого достаточно.
+        if (byId || originalMatched && (delta <= 120_000 || tm && match.Imdb != null))
             return match;
         return match.Imdb == null ? new NoMatch(Rejection.Incomplete, Issue: MatchIssue.Confirmation)
             : new NeedsConfirmation(match);

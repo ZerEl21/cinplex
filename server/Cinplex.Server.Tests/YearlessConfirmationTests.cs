@@ -6,7 +6,7 @@ namespace Cinplex.Server.Tests;
 
 public sealed partial class TmdbTests
 {
-    // У одного тёзки в широком поиске PK нет ни хронометража, ни IMDb.
+    // У диска есть только перевод. У одного тёзки в PK нет ни хронометража, ни IMDb.
     // KU не возвращает его по фильтру FILM, но знает тип по тому же КП ID.
     private static HttpResponseMessage WideSearch(string mode, string source, string path)
     {
@@ -20,11 +20,12 @@ public sealed partial class TmdbTests
             {
                 id = 42,
                 type = "movie",
+                name = "Маяк",
                 alternativeName = "The Lighthouse",
                 year = 2019,
                 externalId = new { imdb = "tt0000123", tmdb = mode == "wrongTmdb" ? 81 : 80 }
             };
-            var other = new { id = 43, type = "movie", alternativeName = "The Lighthouse", year = 1984, movieLength = 0 };
+            var other = new { id = 43, type = "movie", name = "Маяк", alternativeName = "The Lighthouse", year = 1984, movieLength = 0 };
             if (mode == "singlePage")
                 return Json(new
                 {
@@ -83,7 +84,7 @@ public sealed partial class TmdbTests
 
     private static void ScanYearlessDisc(Index index)
     {
-        var disc = new TestDisc(index.Temp.Create(@"Видео\The.Lighthouse"));
+        var disc = new TestDisc(index.Temp.Create(@"Видео\Маяк"));
         disc.Stream("00001");
         disc.Write("00020", ("00001", 0, 6617861 * 45));
         index.Scan(1);
@@ -145,7 +146,7 @@ public sealed partial class TmdbTests
             !r.Path.Contains("imdb", StringComparison.OrdinalIgnoreCase)));
         Assert.Contains("limit=250", requests[2].Path);
         Assert.EndsWith("&page=2", requests[3].Path);
-        Assert.EndsWith("films?keyword=The%20Lighthouse&type=FILM", requests[4].Path);
+        Assert.EndsWith($"films?keyword={Uri.EscapeDataString("Маяк")}&type=FILM", requests[4].Path);
         Assert.EndsWith("films/42", requests[5].Path);
         Assert.EndsWith("films/43", requests[6].Path);
         Assert.AreEqual(198, clients.Primary.Info.Remaining);
@@ -242,7 +243,7 @@ public sealed partial class TmdbTests
         index.Sql("UPDATE metadata_connections SET remaining=50 WHERE provider='unofficial'");
         using var clients = api.Build(index.Store);
         api.Requests.Clear();
-        var query = Undated(6617861) with { Configuration = clients.Tmdb.Revision!.Value };
+        var query = Undated(6617861, "Маяк") with { Configuration = clients.Tmdb.Revision!.Value };
         var pending = (NeedsConfirmation)await clients.Tmdb.FetchAsync(query, default);
         var later = await clients.ConfirmAsync(query, pending.Movie, default);
         Assert.IsInstanceOfType<RetryLater>(later);

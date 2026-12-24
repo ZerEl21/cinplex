@@ -13,7 +13,7 @@ internal static class MovieLookup
     internal const string PK = "poiskkino";
     internal const string KU = "unofficial";
     internal const string KpId = "kinopoisk";
-    internal const int LookupVersion = 4;
+    internal const int LookupVersion = 5;
 
     // Сохраняем только проверенную форму публичного URL из ответа PK.
     // Сначала проверяем orig, затем исходную ссылку.

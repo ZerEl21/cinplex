@@ -26,11 +26,14 @@ public sealed partial class TmdbTests
     [TestMethod]
     [DataRow(6300000L, 105, "MatchedTitle")]
     [DataRow(6420000L, 105, "MatchedTitle")]
-    [DataRow(6420001L, 105, "NeedsConfirmation")]
-    [DataRow(6617861L, 105, "NeedsConfirmation")]
+    [DataRow(6420001L, 105, "MatchedTitle")]
+    [DataRow(6617861L, 105, "MatchedTitle")]
     [DataRow(6617861L, 110, "MatchedTitle")]
-    [DataRow(7200000L, 114, "NeedsConfirmation")]
+    [DataRow(3600000L, 57, "MatchedTitle")]
+    [DataRow(3600001L, 57, "NoMatch")]
+    [DataRow(7200000L, 114, "MatchedTitle")]
     [DataRow(7200001L, 114, "NoMatch")]
+    [DataRow(9000001L, 144, "NoMatch")]
     [DataRow(3600000L, 56, "NoMatch")]
     [DataRow(6300000L, 0, "NoMatch")]
     public async Task YearlessDurationBounds(long ms, int runtime, string expected)
@@ -38,6 +41,31 @@ public sealed partial class TmdbTests
         var result = await TmdbLookup.FindAsync(Undated(ms), url =>
             url.Contains("/search/") ? Reply(Search(80)) : Reply(YearlessDetails(runtime)));
         Assert.AreEqual(expected, result.GetType().Name);
+    }
+
+    [TestMethod]
+    [DataRow("", "NoMatch")]
+    [DataRow("invalid", "NoMatch")]
+    [DataRow("tt0000123", "MatchedTitle")]
+    public async Task ExtendedDurationRequiresValidImdbForOriginalTmdbTitle(string imdb, string expected)
+    {
+        var result = await TmdbLookup.FindAsync(Undated(6617861), url =>
+            url.Contains("/search/") ? Reply(Search(80)) : Reply(YearlessDetails(imdb: imdb)));
+        Assert.AreEqual(expected, result.GetType().Name);
+    }
+
+    [TestMethod]
+    [DataRow(Pk)]
+    [DataRow(Ku)]
+    public async Task ExtendedDurationStillRequiresConfirmationOutsideTmdb(string provider)
+    {
+        using var index = new Index();
+        var api = new Fixture { Respond = (source, path) => YearlessKp(source, path) };
+        using var clients = api.Build(index.Store);
+        var client = clients.Find(provider)!;
+        Assert.IsNull(await client.CheckAsync(Key, default));
+        var request = Undated(6617861) with { Configuration = client.Revision!.Value };
+        Assert.IsInstanceOfType<NeedsConfirmation>(await client.FetchAsync(request, default));
     }
 
     [TestMethod]
@@ -282,15 +310,67 @@ public sealed partial class TmdbTests
     }
 
     [TestMethod]
+    public async Task Upgrade87RetriesUnconfirmedMovieOnceWithoutReopeningSeriesOrRemake()
+    {
+        using var index = new Index();
+        foreach (var name in new[] { "The.Lighthouse", "Another.Movie" })
+        {
+            var disc = new TestDisc(index.Temp.Create($@"Видео\{name}"));
+            disc.Stream("00001");
+            disc.Write("00020", ("00001", 0, 6617861 * 45));
+        }
+        index.Add(1, "Orbit.S01E01.mkv");
+        index.Scan(1);
+        var movie = index.Library.Card(false, index.Movies.Single(m => m.Name == "The Lighthouse").Id)!;
+        var api = new Fixture { Respond = (_, path) => path.Contains("/search/") ? Json(Search(80)) : Json(YearlessDetails()) };
+        using (var setup = api.Build(index.Store))
+        {
+            Assert.IsNull(await setup.Tmdb.CheckAsync(Key, default));
+            new MetadataStore(index.Store, Tm, setup).Reconcile(default);
+            index.Sql($"""
+                UPDATE metadata_jobs SET lookup_version = 4, status = 'NoMatch', next_attempt_utc = NULL,
+                    reason = 'Ambiguous', match_issue = CASE WHEN title_id IN ({movie.Title.Id}, {index.Show.Title.Id})
+                        THEN 'Confirmation' ELSE 'MultipleCandidates' END
+                WHERE provider = 'tmdb' AND kind = 'Title';
+                """);
+            Assert.AreEqual(3L, index.Sql("SELECT count(*) FROM metadata_jobs WHERE lookup_version = 4"));
+        }
+        api.Requests.Clear();
+        index.Restart();
+        using var clients = api.Build(index.Store);
+        var tm = clients.Tmdb;
+        var store = new MetadataStore(index.Store, Tm, clients);
+        var job = store.Take(DateTime.UtcNow, tm.Revision!.Value)!;
+        Assert.AreEqual(movie.Title.Id, job.Title);
+        var result = await tm.FetchAsync(job.Request, default);
+        Assert.IsInstanceOfType<MatchedTitle>(result);
+        Assert.IsTrue(store.Complete(job, result, DateTime.UtcNow, tm));
+        Assert.HasCount(2, api.Requests);
+        Assert.AreEqual(2L, index.Sql("SELECT count(*) FROM metadata_jobs WHERE lookup_version = 4 AND status = 'NoMatch'"));
+        index.Restart();
+        index.Scan(1);
+        store = new MetadataStore(index.Store, Tm, clients);
+        store.Reconcile(default);
+        Assert.IsNull(store.Take(DateTime.UtcNow.AddDays(1), tm.Revision.Value));
+        var card = index.Library.Card(false, job.Title)!;
+        Assert.AreEqual(2019, card.Title.Year);
+        Assert.AreEqual(movie.Sources.Single().Variant, card.Sources.Single().Variant);
+        Assert.AreEqual("00020", card.Sources.Single().Playlist);
+        Assert.AreEqual(6617861L * 45, card.Sources.Single().Duration);
+    }
+
+    [TestMethod]
     [DataRow("direct")]
     [DataRow("check")]
     [DataRow("conflict")]
     [DataRow("remake")]
     [DataRow("only")]
+    [DataRow("extended")]
     public async Task YearlessDiscPreservesSelectionAndChecksTheOtherCatalogWhenNeeded(string mode)
     {
         using var index = new Index();
-        var disc = new TestDisc(index.Temp.Create(@"Видео\The.Lighthouse"));
+        var translated = mode is "check" or "conflict";
+        var disc = new TestDisc(index.Temp.Create(translated ? @"Видео\Маяк" : @"Видео\The.Lighthouse"));
         disc.Stream("00001");
         disc.Write("00020", ("00001", 0, 6617861 * 45));
         index.Scan(1);
@@ -313,7 +393,7 @@ public sealed partial class TmdbTests
             await Until(() => index.Sql("SELECT status FROM metadata_jobs WHERE provider='tmdb'") is "Ready" or "NoMatch");
         }
         finally { await queue.StopAsync(default); }
-        var matched = mode is "check" or "direct";
+        var matched = mode is "check" or "direct" or "extended" or "only";
         Assert.AreEqual(matched ? 2019 : (int?)null, index.Movie.Title.Year);
         Assert.AreEqual(matched ? Tm : null, index.Movie.Title.Credits?.Name);
         Assert.AreEqual(original.Title.Id, index.Movie.Title.Id);
@@ -321,7 +401,9 @@ public sealed partial class TmdbTests
         Assert.AreEqual("00020", index.Movie.Sources.Single().Playlist);
         Assert.AreEqual(6617861L * 45, index.Movie.Sources.Single().Duration);
         Assert.AreEqual(0L, index.Sql("SELECT recognized FROM recognition_results WHERE kind='BluRay'"));
-        Assert.HasCount(mode is "check" or "conflict" ? 4 : mode == "remake" ? 3 : 2, api.Requests);
+        Assert.HasCount(translated ? 4 : mode == "remake" ? 3 : 2, api.Requests);
+        if (!translated)
+            Assert.IsTrue(api.Requests.All(r => r.Source == Tm));
         Assert.IsTrue(api.Requests.All(r => !r.Path.Contains("year") && !r.Path.Contains("imdb=")));
         if (mode == "check")
         {

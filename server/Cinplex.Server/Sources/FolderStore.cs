@@ -217,7 +217,7 @@ public sealed class FolderStore
               AND ((provider IN ($pk, $ku) AND lookup_version < 2)
                   OR (provider = $tmdb AND reason = 'Ambiguous' AND match_issue = 'Confirmation'
                       AND EXISTS (SELECT 1 FROM titles t WHERE t.id = metadata_jobs.title_id
-                          AND t.year IS NULL AND t.kind IN ('Series','Movie')))
+                          AND t.year IS NULL AND (t.kind = 'Movie' OR (t.kind = 'Series' AND metadata_jobs.lookup_version < 4))))
                   OR (provider = $tmdb AND lookup_version < 3 AND reason = 'Ambiguous' AND match_issue = 'IncompleteSearch'
                       AND EXISTS (SELECT 1 FROM titles t WHERE t.id = metadata_jobs.title_id
                           AND t.kind = 'Movie' AND t.year IS NULL)))
