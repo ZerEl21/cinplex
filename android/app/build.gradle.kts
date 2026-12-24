@@ -7,48 +7,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Готовые композиции остаются локальными. Чистая сборка использует однотонный фон.
-abstract class PackageWalls : DefaultTask() {
-    @get:Inject
-    abstract val runner: ExecOperations
-
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val images: ConfigurableFileCollection
-
-    @get:OutputDirectory
-    abstract val assets: DirectoryProperty
-
-    @TaskAction
-    fun encodeImages() {
-        val walls = assets.get().asFile
-        for (name in listOf("Start", "Connection")) {
-            val source = images.files.firstOrNull { it.name == "$name-background-4K.png" }
-            val target = walls.resolve("$name.jpg")
-            if (source == null) {
-                target.delete()
-                continue
-            }
-            // Сохраняем 4K. JPEG допускает уменьшение прямо в декодере на Full HD.
-            runner.exec {
-                commandLine(
-                    "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", source,
-                    "-frames:v", "1", "-pix_fmt", "yuvj444p", "-q:v", "1", target
-                )
-            }
-        }
-    }
-}
-
-val packageWalls by tasks.registering(PackageWalls::class) {
-    assets.set(layout.buildDirectory.dir("generated/launchWalls"))
-    images.from(
-        rootProject.fileTree("../temp/tv-design/connection-final") {
-            include("Start-background-4K.png", "Connection-background-4K.png")
-        }
-    )
-}
-
 abstract class GenerateDemo : Exec() {
     @get:OutputDirectory
     abstract val assets: DirectoryProperty
@@ -85,7 +43,6 @@ val generateDemo by tasks.registering(GenerateDemo::class) {
 val media3Version = "1.12.0-rc01"
 val versionFile = rootProject.layout.projectDirectory.file("../version.txt")
 val cinplexVersion = providers.fileContents(versionFile).asText.get().trim()
-val privateWalls = providers.gradleProperty("privateWalls").orNull == "true"
 val seekBufferMs = providers.gradleProperty("seekBufferMs").orElse("500").get().toInt()
 require(seekBufferMs in setOf(300, 500, 1000))
 
@@ -119,9 +76,6 @@ androidComponents.beforeVariants { variant ->
 }
 
 androidComponents.onVariants { variant ->
-    if (variant.buildType == "debug" || privateWalls) {
-        variant.sources.assets?.addGeneratedSourceDirectory(packageWalls, PackageWalls::assets)
-    }
     if (variant.buildType == "debug") {
         variant.sources.assets?.addGeneratedSourceDirectory(generateDemo, GenerateDemo::assets)
     }

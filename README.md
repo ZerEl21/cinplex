@@ -80,6 +80,8 @@ Set-Location android
 
 - Gradle Wrapper — [лицензия](android/gradle/wrapper/LICENSE) и [уведомления](android/gradle/wrapper/NOTICE).
 - ExoplayerHdrUtils и libdovi — [уведомления в приложении](android/app/src/main/assets/licenses/dolby-vision.txt).
+- Фоны заставки и подключения Android TV собраны из афиш с Кинопоиска.
+  MIT на эти два изображения не распространяется. [Сведения об афишах](android/app/src/main/assets/licenses/posters.txt).
 - Логотип TMDB и данные поставщиков не входят в лицензию Cinplex.
   [Условия использования TMDB](https://developer.themoviedb.org/docs/faq).
 - Установщик сервера включает отдельный [ffprobe из FFmpeg](server/README.md#автономная-сборка-с-ffprobe)
