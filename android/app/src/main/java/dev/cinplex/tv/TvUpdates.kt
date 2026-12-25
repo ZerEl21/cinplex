@@ -37,9 +37,11 @@ import kotlinx.coroutines.withContext
 
 private val Context.updateSettings get() = getSharedPreferences("updates-v1", Context.MODE_PRIVATE)
 
-internal fun Context.noteFirstRun() {
+internal fun Context.noteFirstRun(): Boolean {
     val preferences = updateSettings
-    if (!preferences.contains("first")) preferences.edit { putLong("first", System.currentTimeMillis()) }
+    if (preferences.contains("first")) return false
+    preferences.edit { putLong("first", System.currentTimeMillis()) }
+    return true
 }
 
 // Только экраны меню и подключения создают этот узел. В плеере, в том числе

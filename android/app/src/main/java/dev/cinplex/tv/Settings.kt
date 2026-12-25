@@ -43,6 +43,7 @@ internal fun Context.felCompatibility() = imageSettings.getBoolean("felCompatibi
 internal enum class SettingsPage(val title: String, val parent: SettingsPage? = null, val row: Int = 0) {
     ROOT("Настройки"),
     AUDIO("Вывод звука", ROOT),
+    CHANNELS("Декодирование", AUDIO),
     BUFFER("Буферизация", ROOT, 1),
     NETWORK("Домашняя сеть", ROOT, 3),
     REPORT("Диагностика", ROOT, 4),
@@ -53,7 +54,7 @@ internal enum class SettingsPage(val title: String, val parent: SettingsPage? = 
 }
 
 private val AudioMode.hint get() = when (this) {
-    AudioMode.DECODE -> "Для регулировки громкости пультом телевизора или приставки."
+    AudioMode.DECODE -> "Громкость можно менять пультом телевизора или приставки. Нажмите ОК для выбора каналов."
     AudioMode.PASSTHROUGH ->
         "Громкость может регулироваться только на ресивере. " +
             "Если формат не поддерживается, плеер попробует PCM."
@@ -62,7 +63,7 @@ private val AudioMode.hint get() = when (this) {
 @Composable
 internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Unit) {
     val context = LocalContext.current
-    var audio by remember { mutableStateOf(AudioMode.read(context)) }
+    var audio by remember { mutableStateOf(AudioSettings.read(context)) }
     var buffer by remember { mutableStateOf(NetworkBuffer.read(context)) }
     var fel by remember { mutableStateOf(context.felCompatibility()) }
     var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
@@ -113,7 +114,8 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
         if (busy) return
         message = ""
         focus = when (next) {
-            SettingsPage.AUDIO -> audio.ordinal
+            SettingsPage.AUDIO -> audio.mode.ordinal
+            SettingsPage.CHANNELS -> audio.channels.ordinal
             SettingsPage.SIZE -> sizes.indexOf(buffer.targetMiB).coerceAtLeast(0)
             SettingsPage.BLOCK -> buffer.block.ordinal
             else -> 0
@@ -126,6 +128,13 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
         message = ""
         focus = page.row
         page = checkNotNull(page.parent)
+    }
+
+    fun applyAudio(selection: AudioSettings) {
+        selection.save(context)
+        audio = selection
+        focus = SettingsPage.AUDIO.row
+        page = SettingsPage.ROOT
     }
 
     BackHandler(enabled = page.parent != null) { back() }
@@ -198,7 +207,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                         }
                         option(6, "О программе", Symbol.INFO) { about = true }
                         when (focus) {
-                            0 -> audio.hint
+                            0 -> audio.mode.hint
                             1 -> "Сколько видео загружать заранее и какими блоками читать файл."
                             2 -> if (fel) {
                                 "Для FEL используем Dolby Vision 8.1 без дополнительного видеослоя. " +
@@ -298,18 +307,34 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                         }
                     }
                     SettingsPage.AUDIO -> {
-                        for (mode in AudioMode.entries) {
-                            val detail = when (mode) {
-                                AudioMode.DECODE -> "Воспроизводить в PCM"
-                                AudioMode.PASSTHROUGH -> "Передать звук на ресивер"
-                            }
-                            option(mode.ordinal, mode.title, detail = detail, checked = mode == audio) {
-                                mode.save(context)
-                                audio = mode
-                                back()
-                            }
+                        option(
+                            AudioMode.DECODE.ordinal,
+                            AudioMode.DECODE.title,
+                            detail = "Воспроизводить в PCM",
+                            value = audio.channels.title,
+                            checked = audio.mode == AudioMode.DECODE,
+                            next = SettingsPage.CHANNELS
+                        )
+                        option(
+                            AudioMode.PASSTHROUGH.ordinal,
+                            AudioMode.PASSTHROUGH.title,
+                            detail = "Передать звук на ресивер",
+                            checked = audio.mode == AudioMode.PASSTHROUGH
+                        ) {
+                            applyAudio(audio.copy(mode = AudioMode.PASSTHROUGH))
                         }
                         AudioMode.entries[focus].hint
+                    }
+                    SettingsPage.CHANNELS -> {
+                        for (channels in DecodeChannels.entries) {
+                            option(channels.ordinal, channels.title, checked = channels == audio.channels) {
+                                applyAudio(AudioSettings(AudioMode.DECODE, channels))
+                            }
+                        }
+                        when (DecodeChannels.entries[focus]) {
+                            DecodeChannels.AUTO -> "Устройство выбирает число каналов. Возможен звук 5.1 или 7.1."
+                            DecodeChannels.STEREO -> "Сводить многоканальный звук в два канала для стереоколонок."
+                        }
                     }
                     SettingsPage.BUFFER -> {
                         option(0, "Запас видео", value = "${buffer.targetMiB} МиБ", next = SettingsPage.SIZE)

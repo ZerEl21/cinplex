@@ -163,9 +163,9 @@ internal fun Playback(state: PlaybackState, home: HomeTransport?, close: () -> U
         val position = state.position
         val metrics = Measurements(home?.journal)
         val hdr = HdrPlayback(context, home, video)
-        val audio = AudioOutput(AudioMode.read(context), home?.journal)
+        val audio = AudioOutput(AudioSettings.read(context), home?.journal)
         val selection = PlaybackTracks(context, video.trackKey(home?.progressKey))
-        val builder = videoPlayerBuilder(context, video, hdr, audio.mode).setTrackSelector(selection)
+        val builder = videoPlayerBuilder(context, video, hdr, audio.settings).setTrackSelector(selection)
         val network = home?.let { NetworkBuffer.read(context) }
         if (network != null) {
             home.journal.source(video, network, audio.mode, hdr, position)
@@ -645,7 +645,7 @@ private fun Diagnostics(
         DiagnosticLine("Декодер", metrics.videoDecoder)
         DiagnosticLine("Звук", sound)
         DiagnosticLine("Декодер", audio.decoder.takeIf { sound != null })
-        DiagnosticLine("Режим", audio.mode.title)
+        DiagnosticLine("Режим", audio.settings.title)
         DiagnosticLine("AudioTrack", audio.status.removePrefix("В Android — "))
         if (network != null) {
             DiagnosticLine("HTTPS", "Оригинал  ·  блок ${network.block.title}")

@@ -34,12 +34,17 @@ import java.nio.ByteBuffer
 internal fun isXiaomiBox() = Build.VERSION.SDK_INT == 34 && Build.DEVICE == "jaws" && Build.MODEL == "MiTV-AFKR0"
 
 @OptIn(UnstableApi::class)
-internal fun videoPlayerBuilder(context: Context, video: Video, hdr: HdrPlayback, mode: AudioMode): ExoPlayer.Builder {
+internal fun videoPlayerBuilder(
+    context: Context,
+    video: Video,
+    hdr: HdrPlayback,
+    audio: AudioSettings
+): ExoPlayer.Builder {
     val xiaomi = isXiaomiBox()
     if (video.name.endsWith(".mkv", true) && (xiaomi || video.analysis?.dolbyVision == true)) {
-        return ExoPlayer.Builder(context, MovieRenderers(context, xiaomi, video.analysis, hdr, mode))
+        return ExoPlayer.Builder(context, MovieRenderers(context, xiaomi, video.analysis, hdr, audio))
     }
-    return ExoPlayer.Builder(context, AudioRenderers(context, mode))
+    return ExoPlayer.Builder(context, AudioRenderers(context, audio))
 }
 
 @Suppress("DEPRECATION")
@@ -56,8 +61,8 @@ private class MovieRenderers(
     private val xiaomi: Boolean,
     private val analysis: Analysis?,
     private val hdr: HdrPlayback,
-    mode: AudioMode
-) : AudioRenderers(context, mode) {
+    audio: AudioSettings
+) : AudioRenderers(context, audio) {
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,

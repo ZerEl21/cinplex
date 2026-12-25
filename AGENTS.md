@@ -88,7 +88,7 @@
 | Воспроизведение Blu-ray, M2TS и составной MPLS | [Фильм](.project/decisions/catalog.md#blu-ray-как-фильм), [сервер](server/README.md#воспроизведение-blu-ray), [плеер](android/README.md#blu-ray) и [приёмка 6.9](.project/guides/playback.md#приёмка-69) |
 | Зависание после перемотки, буфер, звук и Dolby Vision на Xiaomi | [Плеер](android/README.md#перемотка-610) и [приёмка 6.10](.project/guides/playback.md#приёмка-610) |
 | Выбор Dolby Vision и HDR10 с пульта во время просмотра | [Режимы изображения](android/README.md#изображение-611), [приёмка 6.11](.project/guides/playback.md#приёмка-611) и [HDMI на Xiaomi](.project/guides/playback.md#переключение-hdr-на-xiaomi) |
-| Громкость на Xiaomi, декодирование в PCM и сквозной вывод | [Настройки звука](android/README.md#вывод-звука-612) и [приёмка 6.12](.project/guides/playback.md#приёмка-612) |
+| Декодирование в PCM, «Авто» и «Стерео 2.0», громкость на Xiaomi и сквозной вывод | [Настройки звука](android/README.md#вывод-звука-612), [выбор каналов](.project/guides/playback.md#каналы-при-декодировании) и [приёмка 6.12](.project/guides/playback.md#приёмка-612) |
 | Выбор и запоминание дорожек фильма или всего сериала | [Озвучка и субтитры](android/README.md#озвучка-и-субтитры-613) и [приёмка 6.13](.project/guides/playback.md#приёмка-613) |
 | Буфер, размер блока HTTPS, память устройства и выход при обрыве | [Настройки](android/README.md#буфер-и-чтение) и [приёмка 6.14](.project/guides/playback.md#приёмка-614) |
 | Подписи студий озвучки, LostFilm.TV и пересчёт серий по сохранённому сезону | [Разбор](server/README.md#локальный-разбор-имён), [сопоставление](server/README.md#сериалы-и-сезоны) и [приёмка 6.15](.project/guides/catalog.md#приёмка-615) |

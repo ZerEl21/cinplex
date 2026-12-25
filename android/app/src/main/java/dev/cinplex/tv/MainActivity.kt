@@ -29,7 +29,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!BuildConfig.DEBUG) noteFirstRun()
+        if (!BuildConfig.DEBUG) AudioSettings.initializeChannels(this, firstRun = noteFirstRun())
         enableEdgeToEdge()
         val cold = savedInstanceState == null
         setContent { CinplexTheme { Launch(cold) { Connection(::finishAndRemoveTask) } } }
