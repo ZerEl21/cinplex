@@ -167,7 +167,8 @@ internal fun Connection(exit: () -> Unit) {
                 e is AccessDenied && pending != null -> "Разрешите доступ на компьютере и повторите ОК на ТВ."
                 e is AccessDenied -> ""
                 e is IllegalArgumentException -> "Введите домашний IPv4-адрес. Порт можно указать через двоеточие."
-                task == Action.PAIR -> "Проверьте адрес и откройте приглашение на компьютере."
+                task == Action.PAIR ->
+                    "Не удалось подключиться. Проверьте адрес сервера и нажмите «Добавить устройство» на ПК."
                 task == Action.SEARCH -> "Не удалось подключиться или сохранить адрес сервера."
                 else -> "Не удалось подключиться или сохранить привязку. Проверьте сервер."
             }
@@ -275,7 +276,7 @@ internal fun Connection(exit: () -> Unit) {
                 Heading("Сверьте код")
                 Text(proposal.code, fontSize = 62.sp, letterSpacing = 9.sp, fontWeight = FontWeight.Bold)
                 Explanation(
-                    "Если код совпадает, нажмите на компьютере «Код совпадает, разрешить». Затем подтвердите на ТВ."
+                    "Если цифры совпадают, нажмите «Код совпадает, разрешить» на ПК. Затем нажмите «Подтвердить» на ТВ."
                 )
                 Actions {
                     MenuButton("Подтвердить", target, pill = true) { action = Action.CONFIRM }
@@ -285,7 +286,11 @@ internal fun Connection(exit: () -> Unit) {
             }
             manual -> {
                 Heading("Адрес сервера")
-                Explanation("Адрес указан в разделе «Домашняя сеть» в Cinplex Server на компьютере.")
+                if (paired) {
+                    Explanation("Адрес в Cinplex Server на ПК — «Настройки» → «Подключение и устройства ТВ».")
+                } else {
+                    PairingSteps("введите адрес с экрана ПК и нажмите «Подключиться»")
+                }
                 val connect = remember { FocusRequester() }
                 AddressField(address, first, connect) { address = it }
                 Spacer(Modifier.height(18.dp))
@@ -329,19 +334,7 @@ internal fun Connection(exit: () -> Unit) {
             }
             only != null -> {
                 Heading("Ваша медиатека")
-                Text(
-                    buildAnnotatedString {
-                        append("На компьютере подтвердите предложение\n")
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White)) {
-                            append("подключить телевизор")
-                        }
-                        append(" или откройте «Настройки → Домашняя сеть».")
-                    },
-                    Modifier.padding(top = 14.dp, bottom = 24.dp),
-                    fontSize = 17.sp,
-                    lineHeight = 24.sp,
-                    color = Color.White.copy(alpha = .84f)
-                )
+                PairingSteps("нажмите «Подключиться»")
                 Actions {
                     MenuButton("Подключиться", target, Symbol.DESKTOP, pill = true) { choose(only) }
                     MenuButton("Другие способы", pill = true) { more = true }
@@ -350,8 +343,8 @@ internal fun Connection(exit: () -> Unit) {
             }
             else -> {
                 Heading("Выберите сервер")
-                Explanation("Нажмите «Добавить устройство» в Cinplex Server. Сверьте имя в разделе «Домашняя сеть».")
-                LazyColumn(Modifier.heightIn(max = 204.dp)) {
+                PairingSteps("выберите сервер с тем же именем, что на ПК")
+                LazyColumn(Modifier.heightIn(max = 153.dp)) {
                     itemsIndexed(nearby) { i, item ->
                         MenuButton(item.name, if (i == 0) target else Modifier, Symbol.DESKTOP) { choose(item) }
                     }
@@ -395,6 +388,25 @@ private fun ConnectionLayout(ready: Boolean, content: @Composable () -> Unit) {
 @Composable
 private fun Heading(label: String) {
     Text(label, fontWeight = FontWeight.ExtraBold, fontSize = 38.sp, letterSpacing = (-.8).sp)
+}
+
+@Composable
+private fun PairingSteps(tvAction: String) {
+    val emphasis = SpanStyle(fontWeight = FontWeight.Bold, color = Color.White)
+    Text(
+        buildAnnotatedString {
+            withStyle(emphasis) { append("1. На ПК") }
+            append(" в Cinplex Server откройте «Настройки» → «Подключение и устройства ТВ» и нажмите ")
+            withStyle(emphasis) { append("«Добавить устройство»") }
+            append(".\n")
+            withStyle(emphasis) { append("2. На ТВ") }
+            append(" в течение 3 минут $tvAction.")
+        },
+        Modifier.padding(top = 14.dp, bottom = 20.dp),
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        color = Color.White.copy(alpha = .84f)
+    )
 }
 
 @Composable
