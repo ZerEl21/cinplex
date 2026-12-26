@@ -28,10 +28,11 @@ internal static class ReleaseName
     private static readonly Regex Tag = Rule(Left + "(?:" +
         @"[0-9]{3,5}\s*[xх×]\s*[0-9]{3,5}|(?:4320|2160|1440|1080|720|576|480)[pi]|[248]k|uhd|full[ ._-]?hd|" +
         @"web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|(?:bd|dvd|hd)(?:remux|rip)|remux|hdtv|" +
-        @"[xh][ ._-]?26[45]|hevc|avc|av1|xvid|10[ ._-]?bit|hdr(?:10\+?)?|sdr|dv|dovi|dolby[ ._-]?vision|" +
+        @"[xh][ ._-]?26[45]|hevc|avc|av1|xvid|10[ ._-]?bit|hdr(?:10[+p]?)?|sdr|dv|dovi|dolby[ ._-]?vision|" +
         @"dts(?:[ ._-]?hd(?:[ ._-]?ma)?|[ ._-]?x)?|(?:dolby[ ._-]?)?(?:truehd|atmos)|dolby[ ._-]?digital(?:[ ._-]?plus)?|" +
         @"(?:dd[+p]?|e?[ ._-]?ac[ ._-]?3|aac|flac)(?:[257][.][01])?|[257][.][01](?:[.][24])?(?:ch)?|" +
         @"dub|mvo|dvo|avo|rus(?:\+eng)?|eng(?:\+rus)?|repack|proper)" + Right);
+    private static readonly Regex HybridBeforeTags = Rule(Left + @"(?<year>[0-9]{4})[)\]\s._-]+(?<tag>hybrid)[\s._-]*$");
     private static readonly Regex TailCountry = Rule(Left + @"(?:uk|us|usa|ru|eur|jpn)" + Right);
     private static readonly Regex GroupTail = Rule(
         @"^[\s._\])}]*?(?<marker>-|[._]|\[|от\s+|by\s+)\s*(?<name>[\p{L}][\p{L}\d-]{1,39})\]?\s*$");
@@ -255,8 +256,17 @@ internal static class ReleaseName
             text = text[..(end + marker.Index)];
         }
 
-        // Страна в самом названии (например, The Office UK) значима.
         var chars = text.ToCharArray();
+        // Hybrid может быть названием фильма или серии. Пометка релиза стоит
+        // между годом и началом технического блока.
+        var hybrid = HybridBeforeTags.Match(text[..tags[0].Index]);
+        if (hybrid.Success && IsYear(hybrid.Groups["year"].Value) && text[..hybrid.Index].Any(char.IsLetterOrDigit))
+        {
+            var tag = hybrid.Groups["tag"];
+            part.Tags.Add(tag.Value);
+            chars.AsSpan(tag.Index, tag.Length).Fill(' ');
+        }
+        // Страна в самом названии (например, The Office UK) значима.
         foreach (var tag in tags.Concat(TailCountry.Matches(text, tags[0].Index)).OrderBy(t => t.Index))
         {
             part.Tags.Add(tag.Value);

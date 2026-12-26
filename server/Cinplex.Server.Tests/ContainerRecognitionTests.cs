@@ -160,6 +160,40 @@ public sealed class ContainerRecognitionTests
     }
 
     [TestMethod]
+    public void HybridUpgradeRechecksStoredNameAndContainerWithoutReadingTheFile()
+    {
+        using var index = new Index();
+        index.Add(1, "The.Crossing.2026.Hybrid.2160p.DV.HDR10P.mkv");
+        var file = Pending(index);
+        Assert.IsTrue(index.Library.TrySaveVideo(1, file, Result("The Crossing (2026)"), default));
+        // В версии 6 разбор останавливался до создания карточки.
+        index.Sql("""
+            DELETE FROM catalog_links;
+            DELETE FROM recognition_keys;
+            UPDATE recognition_results SET rules_version=6, evidence='[]', last_title_id=NULL,
+                recognized=0, decision='AmbiguousYear', reason='AmbiguousYear';
+            DELETE FROM titles;
+            """);
+        index.Add(1, "Orbit.S01E02.mkv");
+        var root = index.Root(1);
+        Directory.Move(root, root + "-offline");
+        index.Restart();
+        Assert.AreEqual(1, index.Library.BackfillCatalog(default).Sum());
+        var movie = index.Movie;
+        Assert.AreEqual("The Crossing", movie.Title.Name);
+        Assert.AreEqual(2026, movie.Title.Year);
+        Assert.AreEqual(file.VariantId, movie.Sources.Single().Variant);
+        Assert.AreEqual("The Crossing (2026)", index.Sql("SELECT json_extract(evidence,'$[#-1].ContainerTitle') FROM recognition_results"));
+        Assert.IsEmpty(index.Library.BackfillCatalog(default));
+        Directory.Move(root + "-offline", root);
+        index.Scan(1);
+        index.Scan(1);
+        Assert.AreEqual(movie.Title.Id, index.Movie.Title.Id);
+        Assert.AreEqual(file.VariantId, index.Movie.Sources.Single().Variant);
+        Assert.AreEqual("Orbit", index.Show.Title.Name);
+    }
+
+    [TestMethod]
     public void YearAndTranslationPreserveCardAndOrderedEpisodeIds()
     {
         using var index = new Index();

@@ -64,7 +64,7 @@ internal sealed class NamePart(NameSource source)
 
 internal sealed record VideoName(NameDecision Decision, params NamePart[] Evidence)
 {
-    internal const int RulesVersion = 6;
+    internal const int RulesVersion = 7;
 
     internal NameKind Kind => Decision switch
     {

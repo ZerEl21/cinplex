@@ -46,6 +46,9 @@ public sealed class VideoNameParserTests
     [DataRow("Dune.Part.Two.2024.CD1.mkv", "Dune Part Two", 2024)]
     [DataRow("А-Лига.2019.1920x1080.mkv", "А-Лига", 2019)]
     [DataRow("The.Web.2017.mkv", "The Web", 2017)]
+    [DataRow("The.Hybrid.2026.2160p.HDR10P.mkv", "The Hybrid", 2026)]
+    [DataRow("Hybrid.2026.1080p.mkv", "Hybrid", 2026)]
+    [DataRow("Orion (2026) hYbRiD 2160p.mkv", "Orion", 2026)]
     [DataRow("Digital.Fortress.2017.mkv", "Digital Fortress", 2017)]
     [DataRow("Маяк (2019) [1080p] [LightTeam].mkv", "Маяк", 2019)]
     [DataRow("Маяк (2019) [1080p]-Light.mkv", "Маяк", 2019)]
@@ -107,6 +110,25 @@ public sealed class VideoNameParserTests
         Assert.AreEqual("Маяк", movie.Titles.Single().Text);
         Assert.AreEqual(2019, movie.Year);
         Assert.AreEqual(expected, movie.Edition);
+    }
+
+    [TestMethod]
+    public void HybridOnlyMarksAReleaseBetweenTheYearAndTechnicalTags()
+    {
+        const string path = "The.Crossing.2026.Hybrid.2160p.UHD.Blu-ray.Remux.DV.HDR10P.HEVC.DTS-HD.MA.5.1-GRP.mkv";
+        var movie = Parse(path);
+        Assert.AreEqual(NameDecision.TitleAndYear, movie.Decision);
+        Assert.AreEqual("The Crossing", movie.Titles.Single().Text);
+        Assert.AreEqual(2026, movie.Year);
+        Assert.AreEqual("GRP", movie.Evidence[0].ReleaseGroup);
+        CollectionAssert.AreEqual(new[] { "Hybrid", "2160p", "UHD", "Blu-ray", "Remux", "DV", "HDR10P",
+            "HEVC", "DTS-HD.MA", "5.1" }, movie.Evidence[0].Tags);
+        var merged = WithContainer(movie, path, new("The Crossing (2026)", []));
+        Assert.AreEqual(NameDecision.TitleAndYear, merged.Decision);
+        Assert.AreEqual("The Crossing", merged.Titles.Single().Text);
+        Assert.AreEqual(NameDecision.AmbiguousYear, Parse("Orion.2026.Hybrid.mkv").Decision);
+        Assert.AreEqual(NameDecision.AmbiguousYear, Parse("Orion.2026.Unknown.2160p.HDR10P.mkv").Decision);
+        Assert.AreEqual("Hybrid", Parse("Orion.2026.S01E02.Hybrid.2160p.mkv").EpisodeTitle);
     }
 
     [TestMethod]
