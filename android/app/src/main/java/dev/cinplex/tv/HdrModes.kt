@@ -24,9 +24,6 @@ internal fun Analysis.baseMode(
     return if (plusDecoder) HdrMode.HDR10_PLUS else null
 }
 
-internal val Analysis.confirmedFel: Boolean
-    get() = !preliminary && codec == "HEVC" && dolbyVision && dvProfile == 7 && dvLayer == "FEL" && pq && hdr10
-
 // Вид входного потока и ожидаемый HDR могут различаться. HDMI приложение не измеряет.
 internal enum class DvPath(val badge: String, val description: String) {
     ORIGINAL(HdrMode.DV.title, "Dolby Vision · оригинал"),
@@ -68,7 +65,7 @@ internal data class HdrChange(
     val startedAt: Long,
     val resetOutput: Boolean = false,
     val rollback: Boolean = false,
-    val failedConversion: Boolean = false,
+    val forceBase: Boolean = false,
     val phase: HdrPhase = if (resetOutput) HdrPhase.RESET else HdrPhase.PLAYBACK,
     val phaseStart: Long = startedAt
 ) {
@@ -95,7 +92,7 @@ internal data class HdrChange(
     }
 
     fun confirmed(options: HdrOptions, actual: HdrMode, frame: Boolean, ready: Boolean): Boolean =
-        (phase == HdrPhase.PLAYBACK || phase == HdrPhase.LATE) && frame && ready && if (failedConversion) {
+        (phase == HdrPhase.PLAYBACK || phase == HdrPhase.LATE) && frame && ready && if (forceBase) {
             actual == options.base
         } else {
             choice in options.modes && options.resolve(choice) == actual

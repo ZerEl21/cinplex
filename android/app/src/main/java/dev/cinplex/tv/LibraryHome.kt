@@ -52,6 +52,14 @@ internal class HomePosition(private val restoredOffsets: Map<Shelf, Int> = empty
 
     fun rowIndex(rows: List<HomeRow>) = rows.indexOfFirst { it.shelf == shelf }.coerceAtLeast(0)
 
+    fun backFromMenu(): Boolean {
+        val top = rows?.firstOrNull()?.shelf ?: return false
+        if (shelf != Shelf.MENU || top == Shelf.MENU) return false
+        shelf = top
+        direction = 1
+        return true
+    }
+
     // Удержание кнопки может дать несколько событий между двумя кадрами.
     // При каждом шаге и ОК читаем последний выбор, даже если его ещё не нарисовали.
     fun move(rows: List<HomeRow>, dx: Int, dy: Int) {

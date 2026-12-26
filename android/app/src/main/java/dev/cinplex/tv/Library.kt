@@ -125,7 +125,11 @@ internal fun Library(
     var error by remember { mutableStateOf<String?>(null) }
 
     fun back() {
-        if (stack.isEmpty()) exit() else stack = stack.dropLast(1)
+        if (stack.isNotEmpty()) {
+            stack = stack.dropLast(1)
+        } else if (!home.backFromMenu()) {
+            exit()
+        }
     }
 
     fun navigate(target: Destination) {

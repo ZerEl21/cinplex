@@ -2,6 +2,7 @@ package dev.cinplex.tv
 
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +61,41 @@ class LibraryModelTest {
         position.move(rows, 0, -1)
         position.move(rows, -1, 0)
         assertEquals(films[2].target, position.select(rows))
+    }
+
+    @Test
+    fun backFromEitherMenuTileReturnsToTheSelectionInTheFirstVisibleRow() {
+        val rows = listOf(
+            HomeRow(
+                Shelf.CONTINUE,
+                CatalogPage(listOf(Tile(Destination.File(1), "Видео"), Tile(Destination.File(3), "Другое")), false)
+            ),
+            HomeRow(Shelf.FILMS, CatalogPage(listOf(Tile(Destination.Film(2, null), "Фильм")), false)),
+            HomeRow(Shelf.SHOWS, CatalogPage(listOf(Tile(show, "Сериал")), false)),
+            HomeRow(
+                Shelf.MENU,
+                CatalogPage(listOf(Tile(Destination.Videos, "Каталог"), Tile(Destination.Settings, "Настройки")), false)
+            )
+        )
+        for (start in 0 until rows.lastIndex) {
+            val visible = rows.drop(start)
+            for (menuIndex in 0..1) {
+                val position = HomePosition().apply { this.rows = visible }
+                position.move(visible, 1, 0)
+                position.move(visible, 0, visible.lastIndex)
+                position.move(visible, menuIndex, 0)
+                assertTrue(position.backFromMenu())
+                assertEquals(visible.first().items.last().target, position.select(visible))
+                assertFalse(position.backFromMenu())
+                position.move(visible, 0, visible.lastIndex)
+                assertEquals(rows.last().items[menuIndex].target, position.select(visible))
+            }
+        }
+        val menuOnly = HomePosition().apply {
+            this.rows = rows.takeLast(1)
+            shelf = Shelf.MENU
+        }
+        assertFalse(menuOnly.backFromMenu())
     }
 
     @Test

@@ -8,13 +8,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class FelConverterTest {
+class Dv7ConverterTest {
     private val picture = nal(19, 40, 0, 0, 3, 1, 21, 22)
     private val el = nal(63, 2, 1, 8)
     private val hdr = nal(39, 9, 8, 7, 6)
     private val rpu = nal(62, 25, 16, 8, 32, -128)
     private val converted = nal(62, 25, 8, -128)
-    private val converter = FelConverter {
+    private val converter = Dv7Converter {
         assertArrayEquals(rpu, it.bytes())
         ByteBuffer.wrap(converted)
     }
@@ -79,10 +79,10 @@ class FelConverterTest {
         }
         for (result in listOf(null, ByteBuffer.allocate(0), ByteBuffer.allocate(rpu.size + 1))) {
             val data = ByteBuffer.wrap(ok.copyOf())
-            assertFalse(FelConverter { result }.convert(data))
+            assertFalse(Dv7Converter { result }.convert(data))
             assertArrayEquals(ok, data.bytes())
         }
         assertFalse(converter.convert(ByteBuffer.wrap(ok).asReadOnlyBuffer()))
-        assertNull(FelConverter.create()) // JVM без нативной библиотеки Android.
+        for (layer in Dv7Layer.entries) assertNull(Dv7Converter.create(layer)) // JVM без нативной библиотеки Android.
     }
 }

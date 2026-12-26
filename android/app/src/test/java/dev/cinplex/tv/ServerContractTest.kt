@@ -65,6 +65,12 @@ class ServerContractTest {
                     home.journal.lastVariant = variant
                     for (probe in Probe.entries) assertTrue(home.probe(probe) >= 0)
                     home.journal.event("mark", "positionMs" to 1234)
+                    home.journal.dv("Track", "code" to "dvhe.07.06", "mode" to "AUTO", "output" to "1,2")
+                    home.journal.dv("Profile", "decoder" to "sample.dv", "code" to "profile-128 level-32")
+                    home.journal.dv("Settings", "layer" to "MEL", "compatibility" to false)
+                    home.journal.dv("Order", "decoder" to "sample.dv", "selected" to 0)
+                    home.journal.dv("InitError", "decoder" to "sample.dv", "code" to "CodecException")
+                    home.journal.dv("Started", "decoder" to "second.dv", "output" to "ORIGINAL", "timeMs" to 1234)
                     home.journal.event("play", "type" to "command", "paused" to false, "positionMs" to 1234)
                     home.journal.event("audio", "type" to "resume", "elapsedMs" to 340)
                     home.journal.event("sample", "type" to "filling", "bytes" to 12000000, "elapsedMs" to 1000)

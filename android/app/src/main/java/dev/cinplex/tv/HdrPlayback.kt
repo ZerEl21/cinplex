@@ -24,13 +24,14 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
     AnalyticsListener,
     SurfaceHolder.Callback {
     private val key = if (home != null && video.variantId != null) "${home.progressKey}.${video.variantId}" else null
-    private val journal = home?.journal
+    val journal = home?.journal
     private val preferences = key?.let { context.getSharedPreferences("image-v1", Context.MODE_PRIVATE) }
     var selected by mutableStateOf(HdrMode.stored(preferences?.getString(key, null)))
         private set
     var options by mutableStateOf<HdrOptions?>(null)
         private set
-    val compatibility = context.felCompatibility()
+    val dv7 = Dv7Settings.read(context)
+    private val layer = video.analysis?.confirmedDv7
     private var stream by mutableStateOf<HdrStream?>(null)
     val displayed get() = stream.takeIf { frame && !unconfirmed }
     var notice by mutableStateOf("")
@@ -49,7 +50,7 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
     private var generation = 0
 
     // Читается и изменяется только в потоке Media3 после создания плеера.
-    data class Request(val id: Int, val mode: HdrMode, val failedConversion: Boolean = false)
+    data class Request(val id: Int, val mode: HdrMode, val forceBase: Boolean = false)
     var request = Request(0, selected)
         private set
 
@@ -97,15 +98,34 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
         journal?.event("hdr", "mode" to mode?.name, "type" to input?.dv?.toString(), "decoder" to decoder)
         options = choices
         if (!unconfirmed && choices != null && choices.dv == null && selected != choices.base) {
-            notice = "Совместимость Dolby Vision 8.1 недоступна. Используется ${choices.base.title}"
+            notice = fallbackNotice(choices.base)
         } else if (!unconfirmed && choices != null && selected !in choices.modes) {
             selected = HdrMode.AUTO
         }
         if (!unconfirmed && choices != null && choices.resolve(selected) != mode) {
-            notice = "Выбранный режим недоступен. Используется ${mode?.title}"
+            notice = if (mode == choices.base) {
+                fallbackNotice(mode)
+            } else {
+                "Выбранный режим недоступен. Используется ${mode?.title}"
+            }
             options = null
         }
+        if (input != null) {
+            journal?.dv(
+                "Started",
+                "mode" to input.mode.name,
+                "decoder" to decoder,
+                "output" to input.dv?.name,
+                "code" to if (options?.dv != null) "switch" else "single"
+            )
+        }
         if (mode != null || pending) Log.i("CinplexHdr", "#$id decoder=$decoder mode=$mode path=${input?.dv}")
+    }
+
+    private fun fallbackNotice(base: HdrMode): String = when {
+        layer == null -> "Dolby Vision недоступен. Используется ${base.title}"
+        dv7.convert(layer) -> "Не удалось воспроизвести Dolby Vision 8.1. Используется ${base.title}"
+        else -> "Dolby Vision 7 $layer недоступен. Используется ${base.title}. Попробуйте преобразование $layer в 8.1."
     }
 
     override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
@@ -168,7 +188,7 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
     }
 
     private fun applyMode(next: HdrChange, player: ExoPlayer, metrics: Measurements) {
-        val command = Request(generation, next.choice, next.failedConversion)
+        val command = Request(generation, next.choice, next.forceBase)
         if (next.resetOutput) {
             Log.i("CinplexHdr", "#$generation prepare surface=${System.identityHashCode(surface)}")
         }
@@ -192,9 +212,9 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
         val attempt = change
         if (attempt == null && !videoError) return
         val now = SystemClock.elapsedRealtime()
-        // Ошибка может возникнуть и на первом RPU, и посреди фильма. При повторной
-        // подготовке отключаем фильтр до следующего открытия, не меняя выбор в настройках.
-        if (videoError && stream?.dv == DvPath.COMPATIBLE && choices != null && attempt?.rollback != true) {
+        // Отказы инициализации обрабатывает очередь Media3. Если уже работающий
+        // декодер P7 или фильтр отказал, один раз восстанавливаем базу без смены настроек.
+        if (videoError && layer != null && stream?.dv != null && choices != null && attempt?.rollback != true) {
             val fallback = HdrChange(
                 choices.base,
                 selected,
@@ -202,8 +222,9 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
                 now,
                 resetOutput = isXiaomiBox(),
                 rollback = true,
-                failedConversion = true
+                forceBase = true
             )
+            journal?.dv("Fallback", "code" to error.errorCodeName, "mode" to choices.base.name)
             switch(fallback, player, metrics)
             return
         }
@@ -221,8 +242,8 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
         val ready = !metrics.pending && player.playbackState == Player.STATE_READY
         val mode = stream?.mode
         if (error == null && mode != null && choices != null && attempt.confirmed(choices, mode, frame, ready)) {
-            if (attempt.failedConversion) {
-                notice = "Не удалось воспроизвести Dolby Vision 8.1. Используется ${mode.title}"
+            if (attempt.forceBase) {
+                notice = fallbackNotice(mode)
             } else if (attempt.rollback) {
                 notice = "Не удалось переключить. Восстановлен ${mode.title}"
             } else {

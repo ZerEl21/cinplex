@@ -11,7 +11,8 @@ internal fun interface RpuConverter {
 
 // В ExoplayerHdrUtils 0.4.1 операция 1 вызывает libdovi convert_with_mode(2).
 // Передаём JNI только RPU. Для аварийного возврата библиотека оставляет неразобранные байты как есть.
-private class DoviMetadata : RpuConverter {
+private class DoviMetadata(layer: Dv7Layer) : RpuConverter {
+    private val expected = if (layer == Dv7Layer.MEL) ElType.MEL else ElType.FEL
     private val dovi = LibDovi()
     private val work = ByteBuffer.allocateDirect(MAX_RPU * 2)
     private val original = ByteBuffer.allocateDirect(MAX_RPU)
@@ -32,7 +33,7 @@ private class DoviMetadata : RpuConverter {
         // Не вызывать getFrameInfo на непроверенном RPU. В 0.4.1 при ошибке разбора
         // он повторно читает тот же NAL. Изменение выше возможно только после успешного разбора.
         val info = dovi.getFrameInfo(original, size) ?: return null
-        if (info.doviProfile != 7 || info.doviElType != ElType.FEL) return null
+        if (info.doviProfile != 7 || info.doviElType != expected) return null
         // Обёртка дополняет укороченный RPU заполнителем NAL 38 или нулями.
         scan.reset()
         var end = scan.next(work, 4)
@@ -89,7 +90,7 @@ private class NalSearch(size: Int) {
 
 // Один экземпляр на видеорендерер. Только сжатый кадр перед MediaCodec, без изменения
 // SampleQueue, данных инициализации кодека, временных меток и смещений исходного MKV.
-internal class FelConverter(private val metadata: RpuConverter) {
+internal class Dv7Converter(private val metadata: RpuConverter) {
     private val scan = NalSearch(64 * 1024)
     private var skip = IntArray(16)
 
@@ -150,8 +151,8 @@ internal class FelConverter(private val metadata: RpuConverter) {
     }
 
     companion object {
-        fun create(): FelConverter? = try {
-            FelConverter(DoviMetadata())
+        fun create(layer: Dv7Layer): Dv7Converter? = try {
+            Dv7Converter(DoviMetadata(layer))
         } catch (_: LinkageError) {
             null
         } catch (_: RuntimeException) {

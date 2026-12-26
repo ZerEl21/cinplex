@@ -45,6 +45,29 @@ class ReportJournalTest {
     }
 
     @Test
+    fun latestDvSelectionSurvivesOnlyForTheCurrentVideoWithoutDuplicatingRecentEvents() {
+        journal.event("video", "dv" to 7)
+        journal.dv("Track", "code" to "dvhe.07.06")
+        journal.dv("Attempt", "decoder" to "sample.dv")
+        journal.dv("InitError", "decoder" to "sample.dv")
+        journal.dv("Started", "decoder" to "another.dv")
+        journal.event("sample")
+        val fresh = journal.snapshot(false).decodeToString()
+        assertEquals(1, fresh.lines().count { it.contains("dvStarted") })
+        assertFalse(fresh.contains("timeMs"))
+        time = 3_600_000L
+        journal.event("sample")
+        val snapshot = journal.snapshot(false).decodeToString()
+        assertTrue(snapshot.contains("dvhe.07.06"))
+        assertTrue(snapshot.contains("dvInitError"))
+        assertTrue(snapshot.contains("another.dv"))
+        assertTrue(snapshot.contains("\"timeMs\":0"))
+        journal.event("video", "dv" to 8)
+        journal.event("sample")
+        assertFalse(journal.snapshot(false).decodeToString().contains("another.dv"))
+    }
+
+    @Test
     fun shortHistoryExpiresAndDoesNotWriteToDisk() {
         val folder = Files.createTempDirectory("cinplex-history")
         val file = folder.resolve("test.jsonl")

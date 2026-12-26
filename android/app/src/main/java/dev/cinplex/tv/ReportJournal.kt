@@ -1,6 +1,7 @@
 package dev.cinplex.tv
 
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -22,6 +23,7 @@ internal class ReportJournal(
     private var records = 0
     private var since: Long? = null
     private var latestVideo: String? = null
+    private val dvContext = ArrayDeque<String>()
     var lastVariant: Long? = null
     val received = AtomicLong()
     val consumed = AtomicLong()
@@ -67,7 +69,15 @@ internal class ReportJournal(
         synchronized(gate) {
             val time = elapsed()
             recent.addLast(time to line)
-            if (kind == "video") latestVideo = line
+            if (kind == "video") {
+                latestVideo = line
+                dvContext.clear()
+            }
+            if (kind == "decoder" && row["type"]?.asString?.startsWith("dv") == true) {
+                if (row["type"].asString == "dvTrack") dvContext.clear()
+                if (dvContext.size >= 128) dvContext.removeFirst()
+                dvContext.addLast(line)
+            }
             trim(time)
             val start = since ?: return
             if (time - start >= 1_800_000 || length + line.length + 1 > LIMIT || records >= 12_000) {
@@ -140,10 +150,20 @@ internal class ReportJournal(
             trim(elapsed())
             val copy = recent.map { it.second }
             val video = latestVideo
-            if (video != null && video !in copy && copy.any { it.contains("\"kind\":\"sample\"") }) {
-                listOf(video) + copy
-            } else {
-                copy
+            if (video == null || !copy.any { it.contains("\"kind\":\"sample\"") }) return@synchronized copy
+            buildList {
+                if (video !in copy) add(video)
+                addAll(copy)
+                // Снимок на момент отправки. Сохраняем исходное время отдельно,
+                // чтобы не сдвигать начало хронологии на старом сервере.
+                val timestamp = now()
+                for (line in dvContext) {
+                    if (line in copy) continue
+                    val row = JsonParser.parseString(line).asJsonObject
+                    row.addProperty("timeMs", row["ms"].asLong)
+                    row.addProperty("ms", timestamp)
+                    add(row.toString())
+                }
             }
         }
         lines.joinToString("\n").toByteArray()

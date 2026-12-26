@@ -58,7 +58,7 @@ internal fun ReportJournal.source(
         "layer" to info?.dvLayer,
         "hdr10" to info?.hdr10,
         "plus" to info?.hdr10Plus,
-        "compatibility" to hdr.compatibility,
+        "compatibility" to info?.confirmedDv7?.let(hdr.dv7::convert),
         "mode" to audio.name,
         "blockKiB" to network.block.kib,
         "bufferMiB" to network.targetMiB

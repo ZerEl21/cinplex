@@ -61,7 +61,7 @@
 | Хранение данных ПоискКино и Unofficial, смешанные источники и сроки TMDB | [Сроки хранения](server/README.md#сроки-хранения-метаданных-и-изображений) и [приёмка 5.6.3](.project/guides/catalog.md#приёмка-563) |
 | ffprobe, качество видео, HDR, звук и субтитры в файле | [Анализ файлов](server/README.md#технический-анализ-видео) и [проверка показаний](.project/guides/playback.md#сверка-характеристик-файлов) |
 | Dolby Vision 7, MEL и FEL в «Исходнике» и проверка воспроизведения | [Сервер](server/README.md#слой-dolby-vision-7), [клиент](android/README.md#панель-просмотра-72) и [проверка на ТВ](.project/guides/playback.md#проверка-mel-и-fel) |
-| Преобразование FEL в DV 8.1, переключатель и плашки HDR | [Настройка и устройство фильтра](android/README.md#совместимость-dolby-vision-7-fel) и [проверки](.project/guides/playback.md#совместимость-fel-на-тв) |
+| Преобразование FEL и MEL в DV 8.1, приоритет декодера и диагностика HDR | [Настройки и фильтр](android/README.md#совместимость-dolby-vision-7), [журнал](android/README.md#выбор-декодера-в-отчёте) и [проверки](.project/guides/playback.md#профиль-7-и-выбор-декодера) |
 | HDR на паузе, подключение поверхности и кнопка после отката | [Плеер](android/README.md#изображение-611), [разбор и проверки](.project/guides/playback.md#переключение-hdr-на-паузе) и [результат на Xiaomi](.project/guides/playback.md#обновление-xiaomi-для-проверки-hdr-на-паузе) |
 | Сеть, API, файлы, перемотка | [Передача видео](.project/decisions/transport.md) |
 | Открытие оригинала по VariantId, проверка версии и доступа | [Сервер](server/README.md#открытие-оригинала-по-variantid) и [приёмка 6.1](.project/guides/playback.md#приёмка-61) |

@@ -1,14 +1,16 @@
 package dev.cinplex.tv
 
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.edit
 import androidx.tv.material3.Text
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -36,15 +37,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val Context.imageSettings get() = getSharedPreferences("image-v1", Context.MODE_PRIVATE)
-
-internal fun Context.felCompatibility() = imageSettings.getBoolean("felCompatibility", true)
-
 internal enum class SettingsPage(val title: String, val parent: SettingsPage? = null, val row: Int = 0) {
     ROOT("Настройки"),
     AUDIO("Вывод звука", ROOT),
     CHANNELS("Декодирование", AUDIO),
     BUFFER("Буферизация", ROOT, 1),
+    DV7("Совместимость Dolby Vision 7", ROOT, 2),
+    DECODER("Приоритетный декодер DV7", DV7, 2),
     NETWORK("Домашняя сеть", ROOT, 3),
     REPORT("Диагностика", ROOT, 4),
     PROBES("Проверка скорости", REPORT, 3),
@@ -65,7 +64,8 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
     val context = LocalContext.current
     var audio by remember { mutableStateOf(AudioSettings.read(context)) }
     var buffer by remember { mutableStateOf(NetworkBuffer.read(context)) }
-    var fel by remember { mutableStateOf(context.felCompatibility()) }
+    var dv7 by remember { mutableStateOf(Dv7Settings.read(context)) }
+    var decoders by remember { mutableStateOf<List<String>?>(null) }
     var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
     var focus by rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -76,6 +76,22 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
     var message by remember { mutableStateOf("") }
     var updates by remember { mutableStateOf(false) }
     var about by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(page) {
+        if (page == SettingsPage.DV7 || page == SettingsPage.DECODER) {
+            val names = decoders ?: withContext(Dispatchers.IO) { dv7DecoderNames() }
+            if (names.size < 2 && (page == SettingsPage.DECODER || focus == 2)) {
+                page = SettingsPage.DV7
+                focus = 0
+            }
+            decoders = names
+        }
+    }
+
+    fun applyDv7(settings: Dv7Settings) {
+        settings.save(context)
+        dv7 = settings
+    }
+
     fun refresh() {
         if (recording && !journal.recording && !busy) message = "Запись завершена."
         recording = journal.recording
@@ -118,6 +134,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
             SettingsPage.CHANNELS -> audio.channels.ordinal
             SettingsPage.SIZE -> sizes.indexOf(buffer.targetMiB).coerceAtLeast(0)
             SettingsPage.BLOCK -> buffer.block.ordinal
+            SettingsPage.DECODER -> decoders.orEmpty().indexOf(dv7.preferred) + 1
             else -> 0
         }
         page = next
@@ -143,9 +160,14 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
         TopLine()
         if (!BuildConfig.DEBUG) TvUpdates(updates, automatic = false) { updates = false }
         if (about) About { about = false }
+        if (decoders == null && (page == SettingsPage.DECODER || page == SettingsPage.DV7 && focus == 2)) {
+            return@TvLayout
+        }
         key(page) {
             val request = remember { FocusRequester() }
-            val first = remember { focus }
+            val first = remember {
+                if (page == SettingsPage.DECODER) focus.coerceIn(0, decoders.orEmpty().size) else focus
+            }
             val parent = page.parent
             val top = if (parent == null && !BuildConfig.DEBUG) 64.dp else 72.dp
             Column(
@@ -161,7 +183,12 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                         Glyph(Symbol.RIGHT, 14)
                     }
                 }
-                Text(page.title, fontWeight = FontWeight.Bold, fontSize = if (parent == null) 42.sp else 38.sp)
+                val titleSize = when (page) {
+                    SettingsPage.ROOT -> 42.sp
+                    SettingsPage.DV7, SettingsPage.DECODER -> 27.sp
+                    else -> 38.sp
+                }
+                Text(page.title, fontWeight = FontWeight.Bold, fontSize = titleSize)
                 Spacer(Modifier.height(if (parent == null) 9.dp else 15.dp))
 
                 @Composable
@@ -188,12 +215,7 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                     SettingsPage.ROOT -> {
                         option(0, "Вывод звука", Symbol.SOUND, audio.title, next = SettingsPage.AUDIO)
                         option(1, "Буферизация", Symbol.BUFFER, next = SettingsPage.BUFFER)
-                        option(2, "Совместимость Dolby Vision 7 FEL", Symbol.FILM, if (fel) "Вкл." else "Выкл.") {
-                            fel = !fel
-                            context.imageSettings.edit {
-                                putBoolean("felCompatibility", fel)
-                            }
-                        }
+                        option(2, "Совместимость Dolby Vision 7", Symbol.FILM, next = SettingsPage.DV7)
                         option(3, "Домашняя сеть", Symbol.WIFI, "В сети", next = SettingsPage.NETWORK)
                         option(
                             4,
@@ -209,18 +231,61 @@ internal fun Settings(store: ArtworkStore, home: HomeTransport, forget: () -> Un
                         when (focus) {
                             0 -> audio.mode.hint
                             1 -> "Сколько видео загружать заранее и какими блоками читать файл."
-                            2 -> if (fel) {
-                                "Для FEL используем Dolby Vision 8.1 без дополнительного видеослоя. " +
-                                    "Во время просмотра можно выбрать HDR10."
-                            } else {
-                                "Передаём Dolby Vision 7 FEL без изменений. Если приставка не поддерживает FEL, " +
-                                    "включите совместимость."
-                            }
+                            2 -> "Преобразование FEL и MEL в Dolby Vision 8.1 и декодер оригинального профиля 7."
                             3 -> "Этот телевизор подключён к домашней медиатеке."
                             5 -> "Автообновление Cinplex и проверка новой версии."
                             6 -> "Версия приложения, источники данных и лицензии."
                             else -> "Отправьте отчёт на компьютер или проверьте скорость чтения видео."
                         }
+                    }
+                    SettingsPage.DV7 -> {
+                        option(0, "Преобразование FEL в 8.1", value = if (dv7.fel) "Вкл." else "Выкл.") {
+                            applyDv7(dv7.copy(fel = !dv7.fel))
+                        }
+                        option(1, "Преобразование MEL в 8.1", value = if (dv7.mel) "Вкл." else "Выкл.") {
+                            applyDv7(dv7.copy(mel = !dv7.mel))
+                        }
+                        val names = decoders.orEmpty()
+                        if (names.size > 1) {
+                            val preferred = dv7.preferred?.takeIf { it in names }
+                            option(
+                                2,
+                                "Приоритетный декодер DV7",
+                                detail = preferred.orEmpty(),
+                                value = if (preferred == null) "Авто" else "",
+                                next = SettingsPage.DECODER
+                            )
+                        }
+                        when (focus) {
+                            0 ->
+                                "Преобразование в 8.1 убирает дополнительный видеослой FEL. " +
+                                    "Выключите для просмотра оригинала."
+                            1 ->
+                                "Включите, если у фильмов с MEL неверные цвета, вместо Dolby Vision " +
+                                    "появляется HDR10 или видео не запускается."
+                            else -> "Приоритет действует только для профиля 7 без преобразования в 8.1."
+                        } + " Изменения применятся при следующем открытии видео."
+                    }
+                    SettingsPage.DECODER -> {
+                        val names = decoders.orEmpty()
+                        val selected = names.indexOf(dv7.preferred) + 1
+                        Column(
+                            Modifier.heightIn(max = 258.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            option(0, "Авто", checked = selected == 0) {
+                                applyDv7(dv7.copy(preferred = null))
+                                back()
+                            }
+                            names.forEachIndexed { index, name ->
+                                option(index + 1, name, checked = selected == index + 1) {
+                                    applyDv7(dv7.copy(preferred = name))
+                                    back()
+                                }
+                            }
+                        }
+                        "Сначала пробуем выбранный декодер. Если он не запустится, " +
+                            "автоматически попробуем другие. Приоритет действует для FEL и MEL без преобразования."
                     }
                     SettingsPage.REPORT -> {
                         option(

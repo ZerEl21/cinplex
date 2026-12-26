@@ -15,15 +15,16 @@ class HdrModesTest {
     private val change = HdrChange(HdrMode.HDR10, HdrMode.AUTO, 120_000L, 500L)
 
     @Test
-    fun requireFinalHevcProfileSevenAndCompatibleBaseForFel() {
+    fun requireFinalHevcProfileSevenAndCompatibleBaseForKnownLayer() {
         val fel = movie.copy(dvLayer = "FEL")
-        assertTrue(fel.confirmedFel)
+        assertEquals(Dv7Layer.FEL, fel.confirmedDv7)
+        assertEquals(Dv7Layer.MEL, movie.copy(dvLayer = "MEL").confirmedDv7)
         for (other in listOf(
-            movie, fel.copy(dvLayer = "MEL"), fel.copy(dvLayer = "unknown"), fel.copy(dvProfile = 8),
+            movie, fel.copy(dvLayer = "unknown"), fel.copy(dvProfile = 8),
             fel.copy(dvProfile = 5), fel.copy(preliminary = true), fel.copy(codec = "AV1"),
             fel.copy(pq = false), fel.copy(hdr10 = false), fel.copy(dolbyVision = false)
         )) {
-            assertFalse(other.confirmedFel)
+            assertNull(other.confirmedDv7)
         }
     }
 
@@ -53,7 +54,7 @@ class HdrModesTest {
         assertTrue(base.modes.isEmpty())
         assertEquals(HdrMode.HDR10, base.resolve(HdrMode.AUTO))
         assertEquals(HdrMode.HDR10, base.resolve(HdrMode.DV))
-        val fallback = change.copy(rollback = true, failedConversion = true)
+        val fallback = change.copy(rollback = true, forceBase = true)
         assertFalse(fallback.confirmed(base, HdrMode.DV, true, true))
         assertFalse(fallback.confirmed(base, HdrMode.HDR10, false, true))
         assertTrue(fallback.confirmed(base, HdrMode.HDR10, true, true))
