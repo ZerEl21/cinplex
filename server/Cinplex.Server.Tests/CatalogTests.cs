@@ -508,7 +508,10 @@ public sealed class CatalogTests
             Assert.AreEqual(23, index.Store.ScanIntervalHours);
             Assert.IsFalse(index.Store.List()[1].Enabled);
             Assert.AreEqual("00010", index.Library.Browse(1, folder.Id)!.Disc!.ManualNumber);
-            Assert.AreEqual(folder, index.Movie.Sources.Single().Entry);
+            var film = index.Movie.Sources.Single().Entry;
+            Assert.AreEqual(folder, film with { Video = null, Tracks = null });
+            Assert.AreEqual("4K", film.Video?.Quality);
+            Assert.AreEqual(3, film.Tracks?.Audio.Length);
             Assert.AreEqual(episode, index.Show.Sources.Single().Entry);
             Assert.AreEqual(3, index.Library.Card(true, show.Id, episode.VariantId)!.Sources.Single().Entry.Tracks!.Audio.Length);
             Assert.AreEqual(ProbeIssue.Invalid, index.Library.Browse(1)!.Children.Single(e => e.Name == "bad.mkv").Issue);

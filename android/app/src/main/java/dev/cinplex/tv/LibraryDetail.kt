@@ -431,7 +431,8 @@ private fun Technical(api: ClientApi, choice: Choice, modifier: Modifier, maxRow
             // Отсутствие анализа не блокирует ОК.
         }
     }
-    val badges = analysis?.badges() ?: listOfNotNull(choice.quality, "Blu-ray".takeIf { choice.playlist != null })
+    val badges = analysis?.badges(disc = choice.playlist != null)
+        ?: listOfNotNull(choice.quality, "Blu-ray".takeIf { choice.playlist != null })
     val width = 520.dp
     val gap = 7.dp
     val padding = 8.dp

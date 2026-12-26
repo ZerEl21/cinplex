@@ -20,7 +20,7 @@ internal static partial class VideoNameParser
     // rootName — только имя самого выбранного корня. У корневого диска
     // RelativePath пуст. Признак выбора передаёт вызывающий код по DiscDetails.Main.
     internal static VideoName Parse(string relativePath, EntryKind kind = EntryKind.Video,
-        string? rootName = null, bool hasMainPlaylist = false)
+        string? rootName = null, bool hasMainPlaylist = false, string[]? discNames = null)
     {
         if (relativePath.Length > 32767 || rootName is { Length: > 255 } || kind == EntryKind.Folder ||
             relativePath.Length == 0 && kind != EntryKind.BluRay)
@@ -35,7 +35,10 @@ internal static partial class VideoNameParser
 
         try
         {
-            return ReadPath(segments, kind, hasMainPlaylist);
+            var name = ReadPath(segments, kind, hasMainPlaylist);
+            if (name.Decision == NameDecision.MainPlaylist && discNames is { Length: > 0 })
+                return ExpandDiscTitle(name, discNames);
+            return name;
         }
         catch (RegexMatchTimeoutException)
         {
@@ -45,6 +48,39 @@ internal static partial class VideoNameParser
         {
             return new(NameDecision.InvalidPath);
         }
+    }
+
+    // XML может подтвердить сокращение первого слова. Сохраняем год, пометки
+    // и исходное написание в журнале. Два разных раскрытия не дают ответа.
+    private static VideoName ExpandDiscTitle(VideoName name, string[] labels)
+    {
+        if (name.Titles is not [var title] || title.Key.Length < 5 || title.Key[1] != ' ' ||
+            !char.IsLetter(title.Key[0]) || title.Key[2..].Count(char.IsLetter) < 3)
+            return name;
+        NameTitle? expanded = null;
+        foreach (var label in labels)
+        {
+            if (label.Length > 255 || label.IndexOfAny(['/', '\\', ':', '<', '>', '|']) >= 0)
+                continue;
+            var candidate = new NameTitle(ReleaseName.Clean(label), NameSource.DiscXml);
+            if (candidate.Key == title.Key)
+                return name;
+            var end = candidate.Key.IndexOf(' ');
+            if (end < 2 || candidate.Key[0] != title.Key[0] || !candidate.Key[..end].All(char.IsLetter) ||
+                candidate.Key[end..] != title.Key[1..])
+                continue;
+            if (expanded != null && expanded.Key != candidate.Key)
+                return name;
+            // У разных языков диска одна подпись может быть продублирована прописными.
+            if (expanded == null || !expanded.Text.Any(char.IsLower) && candidate.Text.Any(char.IsLower))
+                expanded = candidate;
+        }
+        if (expanded == null)
+            return name;
+        var disc = name.Evidence[0];
+        disc.AbbreviatedTitle = title.Text;
+        disc.Titles = [expanded];
+        return new(name.Decision, disc);
     }
 
     private static VideoName ReadPath(string[] segments, EntryKind kind, bool hasMainPlaylist)

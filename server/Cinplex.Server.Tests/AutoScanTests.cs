@@ -18,7 +18,7 @@ public sealed class AutoScanTests
         Retry = TimeSpan.FromMilliseconds(250)
     };
 
-    private sealed class Probe : IVideoProbe
+    internal sealed class Probe : IVideoProbe
     {
         internal readonly ConcurrentQueue<(string Name, long Size)> Calls = new();
         internal Func<CancellationToken, Task>? BeforeResult { get; set; }
@@ -313,6 +313,31 @@ public sealed class AutoScanTests
     }
 
     [TestMethod]
+    public async Task DiscOnlyRootAnalyzesJustTheSelectedFilmAndReusesUnchangedClips()
+    {
+        await using var lib = new Library();
+        var disc = new TestDisc(lib.Root);
+        disc.Stream("00001");
+        disc.Stream("00002");
+        disc.Stream("00003");
+        disc.Write("00020", ("00001", 0, 120_000_000));
+        disc.Write("00021", ("00002", 0, 45_000));
+        await lib.Start();
+        var tree = lib.Index.Browse(1)!;
+        var first = tree.Trail.Single();
+        Assert.AreEqual("4K", first.Video?.Quality);
+        Assert.AreEqual(0, lib.Index.Results()[1].Videos);
+        var second = tree.Disc!.Analysis.Playlists.Single(p => p.Number == "00021");
+        Assert.IsTrue(lib.Index.SetPlaylist(1, first.Id, second.Number, second.TimelineKey()));
+        Assert.IsNull(lib.Index.Browse(1)!.Trail.Single().Video);
+        lib.Queue.Schedule(1);
+        await Until(() => lib.Index.Browse(1)?.Trail.Single().Video?.DurationMs == 1000);
+        Assert.IsTrue(lib.Index.SetPlaylist(1, first.Id, null, null));
+        Assert.AreEqual(first.Video, lib.Index.Browse(1)!.Trail.Single().Video);
+        CollectionAssert.AreEqual(new[] { "00001.M2TS", "00002.M2TS" }, lib.Probe.Calls.Select(c => c.Name).ToArray());
+    }
+
+    [TestMethod]
     public async Task DiscChangesRefreshTimelineAndKeepManualSelectionAndNeighbours()
     {
         await using var lib = new Library();
@@ -323,7 +348,7 @@ public sealed class AutoScanTests
         var disc = new TestDisc(title);
         disc.Stream("00001");
         var mpls = disc.Write("00020", ("00001", 0, 120_000_000));
-        await Until(() => lib.Index.Browse(1, id)?.Disc?.Main is not null);
+        await Until(() => lib.Index.Browse(1, id)?.Trail.Last().Video != null);
         var main = lib.Index.Browse(1, id)!.Disc!.Main!;
         Assert.IsTrue(lib.Index.SetPlaylist(1, id, main.Number, main.TimelineKey()));
         disc.ClipInfo("00001", 0, 120_000_000);
@@ -333,7 +358,7 @@ public sealed class AutoScanTests
         Directory.Move(disc.Bdmv, Path.Combine(lib.Temp.Create("Вне"), "BDMV"));
         await Until(() => lib.Index.Results()[1] is { Discs: 0, Videos: 1 } && lib.Children(id).Count == 1);
         Assert.AreEqual(EntryKind.Folder, lib.Children().Single().Kind);
-        Assert.AreEqual(1, lib.Probe.Calls.Count);
+        CollectionAssert.AreEqual(new[] { "интервью.mkv", "00001.M2TS" }, lib.Probe.Calls.Select(c => c.Name).ToArray());
     }
 
     [TestMethod]

@@ -73,6 +73,7 @@ internal static partial class ClientApi
             info.DolbyVision,
             info.DvProfile,
             info.DvLayer,
+            info.DvSeparate,
             audio = tracks.Audio.Select(Describe),
             subtitles = tracks.Subtitles.Select(Describe)
         } : null;

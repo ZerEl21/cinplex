@@ -17,6 +17,10 @@
         var profile = Model.DvProfile is int number ? $" P{number}" : "";
         var layer = Model.DvProfile == 7 && Model.DvLayer is "FEL" or "MEL" ? $" {Model.DvLayer}" : "";
         <span class="badge">Dolby Vision@(profile)@layer</span>
+        @if (Model.DvSeparate)
+        {
+            <span>DV в отдельной дорожке · на ТВ используется база HDR10</span>
+        }
     }
     @if (Model.Hdr10Plus)
     {

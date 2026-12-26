@@ -282,6 +282,8 @@ public sealed partial class LibraryStore
             if (entry.Kind == EntryKind.BluRay && !discs.ContainsKey(entry.Id))
                 discs[entry.Id] = ReadDisc(disc, entry.Id)?.Main;
             var main = discs.GetValueOrDefault(entry.Id);
+            if (main != null)
+                entry = WithDiscAnalysis(disc, entry, main);
             sources.Add(new(rows.GetInt64(11), Path.GetFileName(rows.GetString(12)),
                 rows.IsDBNull(13) ? null : rows.GetInt64(13), entry, rows.IsDBNull(14) ? null : rows.GetString(14),
                 rows.IsDBNull(15) ? null : rows.GetInt32(15), main?.Number, main?.Duration,

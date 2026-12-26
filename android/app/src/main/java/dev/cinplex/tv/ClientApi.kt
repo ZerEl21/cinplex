@@ -44,7 +44,8 @@ internal data class Analysis(
     val hdr10Plus: Boolean = false,
     val dolbyVision: Boolean = false,
     val dvProfile: Int? = null,
-    val dvLayer: String? = null
+    val dvLayer: String? = null,
+    val dvSeparate: Boolean = false
 )
 
 internal data class WatchProgress(val positionMs: Long, val watched: Boolean)
@@ -189,7 +190,8 @@ internal class ClientApi(private val transport: ApiTransport) : VideoLibrary {
                     it.optionalFlag("hdr10Plus"),
                     it.optionalFlag("dolbyVision"),
                     it.int("dvProfile"),
-                    it.text("dvLayer")
+                    it.text("dvLayer"),
+                    it.optionalFlag("dvSeparate")
                 )
             },
             data.progress(),
@@ -208,6 +210,7 @@ internal class ClientApi(private val transport: ApiTransport) : VideoLibrary {
     private fun prepare(details: Details, version: String?): Video {
         val file = details.feature ?: details.entry
         val variant = file.variantId ?: invalid()
+        val rate = details.analysis?.takeUnless { it.preliminary }?.totalBitRate
         if (file.kind == Kind.BLURAY) {
             val data = get("$api/variants/$variant/playlist").obj()
             if (data.id("variantId") != variant) invalid()
@@ -220,7 +223,14 @@ internal class ClientApi(private val transport: ApiTransport) : VideoLibrary {
                 Part(uri, start, duration)
             } ?: invalid()
             if (parts.size !in 1..65535) invalid()
-            return Video(file.name, parts.first().uri, montage = Montage(version, parts), variantId = variant)
+            return Video(
+                file.name,
+                parts.first().uri,
+                rate,
+                montage = Montage(version, parts),
+                variantId = variant,
+                analysis = details.analysis
+            )
         }
         if (file.kind != Kind.VIDEO && file.kind != Kind.CLIP) invalid()
         val path = "/media/$variant"
@@ -232,7 +242,6 @@ internal class ClientApi(private val transport: ApiTransport) : VideoLibrary {
             val saved = "$path/$version"
             mediaUri(variant, saved).also { transport.headLocation(saved) }
         }
-        val rate = details.analysis?.takeUnless { it.preliminary }?.totalBitRate
         return Video(
             file.name,
             uri,

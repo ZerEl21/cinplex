@@ -11,8 +11,11 @@ internal static class FfprobeReader
         var root = document.RootElement;
         var format = Field(root, "format");
         var streams = Items(root, "streams").ToArray();
-        var video = streams.Where(s => Text(s, "codec_type") == "video" && !IsAttachment(s))
-            .OrderByDescending(s => Flag(s, "default")).FirstOrDefault();
+        var container = Container(format, extension);
+        var videos = streams.Where(s => Text(s, "codec_type") == "video" && !IsAttachment(s))
+            .OrderByDescending(s => container == "M2TS" && Text(s, "id") == "0x1011")
+            .ThenByDescending(s => Flag(s, "default")).ToArray();
+        var video = videos.FirstOrDefault();
         if (video.ValueKind == JsonValueKind.Undefined)
             return null;
 
@@ -43,11 +46,14 @@ internal static class FfprobeReader
             if (average is > 0 and < long.MaxValue)
                 total = (long)average;
         }
-        var info = new VideoInfo(Container(format, extension), duration, total, Codec(video),
+        var separate = container == "M2TS" && hdr && !dv ? DiscRpu(root, videos) : null;
+        var info = new VideoInfo(container, duration, total, Codec(video),
             Positive(video, "width"), Positive(video, "height"), Text(video, "field_order") is "tt" or "bb" or "tb" or "bt",
-            Fps(video, "avg_frame_rate") ?? Fps(video, "r_frame_rate"), Rate(video), pq, hdr, hdrPlus, dv, profile)
+            Fps(video, "avg_frame_rate") ?? Fps(video, "r_frame_rate"), Rate(video), pq, hdr, hdrPlus,
+            dv || separate != null, separate != null ? 7 : profile)
         {
-            DvLayer = profile == 7 ? EnhancementLayer(streamData, frameData) : null
+            DvLayer = separate != null ? LayerFromRpu(separate) : profile == 7 ? EnhancementLayer(streamData, frameData) : null,
+            DvSeparate = separate != null
         };
 
         Track[] ReadTracks(string type) => streams.Where(s => Text(s, "codec_type") == type).Select(ReadTrack).ToArray();
@@ -58,6 +64,35 @@ internal static class FfprobeReader
         };
     }
 
+    // У UHD Blu-ray нет обязательной конфигурации DV на основном потоке.
+    // Не считаем второе видео слоем только по разрешению или низкому битрейту.
+    private static JsonElement[]? DiscRpu(JsonElement root, JsonElement[] videos)
+    {
+        if (videos is not [var basis, var layer] || Text(basis, "id") != "0x1011" || Text(layer, "id") != "0x1015" ||
+            videos.Any(s => Text(s, "codec_name") != "hevc" || Text(s, "pix_fmt") != "yuv420p10le") ||
+            Integer(basis, "width") != 3840 || Integer(basis, "height") != 2160 ||
+            Integer(layer, "width") != 1920 || Integer(layer, "height") != 1080 ||
+            Integer(basis, "index") is not int bl || Integer(layer, "index") is not int el || bl == el ||
+            Fps(basis, "r_frame_rate") is not double fps || fps != Fps(layer, "r_frame_rate"))
+            return null;
+        var frames = Items(root, "frames").ToArray();
+        var times = frames.Where(f => Integer(f, "stream_index") == bl).Select(f => Text(f, "pts")).OfType<string>().ToHashSet();
+        var rpus = new List<JsonElement>();
+        foreach (var frame in frames.Where(f => Integer(f, "stream_index") == el))
+        {
+            if (Text(frame, "pts") is not string pts || !times.Contains(pts))
+                continue;
+            foreach (var rpu in Items(frame, "side_data_list").Where(s => Text(s, "side_data_type") == "Dolby Vision Metadata"))
+            {
+                if (Integer(rpu, "rpu_type") != 2 || Integer(rpu, "bl_bit_depth") != 10 ||
+                    Integer(rpu, "el_bit_depth") != 10 || Integer(rpu, "disable_residual_flag") != 0)
+                    return null;
+                rpus.Add(rpu);
+            }
+        }
+        return rpus.Count > 0 ? rpus.ToArray() : null;
+    }
+
     private static string? EnhancementLayer(JsonElement[] streamData, JsonElement[] frameData)
     {
         var configs = streamData.Where(s => Text(s, "side_data_type") == "DOVI configuration record").ToArray();
@@ -66,6 +101,11 @@ internal static class FfprobeReader
             Integer(config, "rpu_present_flag") != 1)
             return null;
 
+        return LayerFromRpu(frameData);
+    }
+
+    private static string? LayerFromRpu(JsonElement[] frameData)
+    {
         // Dolby Vision Profiles, Annex II. У MEL все три компоненты имеют
         // одинаковые параметры. ffprobe объединяет целую и дробную части.
         string? layer = null;

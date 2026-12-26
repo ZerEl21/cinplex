@@ -50,9 +50,8 @@ public sealed class VideosModel(ScanQueue scans, LibraryStore library) : Library
     {
         if (!ModelState.IsValid)
             return BadRequest();
-        if (library.SetPlaylist(source, directory, number, key))
+        if (library.SetPlaylist(source, directory, number, key, path => scans.Schedule(source, path)))
         {
-            scans.Changed();
             return RedirectToPage("/Videos", null, new { source, directory }, "disc");
         }
 

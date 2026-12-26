@@ -204,10 +204,24 @@ internal fun hevcProfile(codecs: String?): String? = when (codecs?.substringBefo
     else -> null
 }
 
-internal fun Analysis.sourceDolbyVision(): String? {
+internal fun Analysis.dolbyVisionBadge(): String? {
     val profile = dvProfile ?: return null
     val layer = dvLayer?.takeIf { !preliminary && profile == 7 && (it == "MEL" || it == "FEL") }
     return if (layer == null) "Dolby Vision $profile" else "Dolby Vision $profile $layer"
+}
+
+internal fun Analysis.sourceDolbyVision(): String? = dolbyVisionBadge()?.let {
+    if (dvSeparate) "$it · 2 потока" else it
+}
+
+// Для раздельных потоков диска DV остаётся свойством исходника.
+// Текущий декодер получает только основное изображение HEVC.
+internal fun Analysis.hdrBadge(selectedWidth: Int?, selectedHeight: Int?): String? = when {
+    dolbyVision && !dvSeparate -> null
+    dvSeparate && (selectedWidth != width || selectedHeight != height || width == null || height == null) -> null
+    hdr10Plus -> "HDR10+"
+    hdr10 -> "HDR10"
+    else -> null
 }
 
 internal fun Tracks.videoLabel(info: Analysis?, stream: HdrStream?): String {
@@ -217,12 +231,8 @@ internal fun Tracks.videoLabel(info: Analysis?, stream: HdrStream?): String {
         video?.height?.takeIf { it > 0 } ?: info?.height ?: 0,
         info?.interlaced == true
     )
-    val hdr = stream?.badge ?: when {
-        info?.dolbyVision == true || video?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION -> null
-        info?.hdr10Plus == true -> "HDR10+"
-        info?.hdr10 == true -> "HDR10"
-        else -> null
-    }
+    val hdr = stream?.badge ?: info?.takeUnless { video?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION }
+        ?.hdrBadge(video?.width, video?.height)
     val codec = info?.codec ?: video?.codecLabel()?.takeUnless { it == "Dolby Vision" }
     return listOfNotNull(size, hdr, codec, hevcProfile(video?.codecs)).distinct().joinToString(" ")
 }

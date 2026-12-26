@@ -68,6 +68,44 @@ public sealed class FfprobeTests
     }
 
     [TestMethod]
+    public void SeparateDiscLayerRequiresSynchronizedRpuAndHdrBase()
+    {
+        var rpu = JsonNode.Parse(Mel)!;
+        rpu["rpu_type"] = 2;
+        rpu["bl_bit_depth"] = 10;
+        rpu["el_bit_depth"] = 10;
+        var json = $$$"""
+            {"format":{"format_name":"mpegts"},"streams":[
+              {"index":0,"id":"0x1015","codec_type":"video","codec_name":"hevc","width":1920,"height":1080,
+               "pix_fmt":"yuv420p10le","r_frame_rate":"24000/1001","disposition":{"default":1}},
+              {"index":1,"id":"0x1011","codec_type":"video","codec_name":"hevc","width":3840,"height":2160,
+               "pix_fmt":"yuv420p10le","r_frame_rate":"24000/1001","color_transfer":"smpte2084","color_primaries":"bt2020"}],
+             "frames":[{"stream_index":1,"pts":90000,"side_data_list":[{"side_data_type":"Mastering display metadata"}]},
+                       {"stream_index":0,"pts":90000,"side_data_list":[{{{rpu.ToJsonString()}}}]}]}
+            """;
+        static VideoInfo Read(string value) => FfprobeReader.Read(Encoding.UTF8.GetBytes(value), ".M2TS", 100)!.Video;
+        var info = Read(json);
+        Assert.AreEqual("4K", info.Quality);
+        Assert.IsTrue(info.Hdr10 && info.DolbyVision && info.DvSeparate);
+        Assert.AreEqual(7, info.DvProfile);
+        Assert.AreEqual("MEL", info.DvLayer);
+        Assert.AreEqual("FEL", Read(json.Replace("8388608", "8388609")).DvLayer);
+        Assert.IsNull(Read(json.Replace("nlq_offset", "missing")).DvLayer);
+        foreach (var other in new[]
+        {
+            json.Replace("0x1015", "0x1012"), json.Replace("0,\"pts\":90000", "0,\"pts\":90001"),
+            json.Replace("smpte2084", "bt709"), json.Replace("Dolby Vision Metadata", "Dolby Vision RPU Data"),
+            json.Replace("el_bit_depth", "unused"), json.Replace("1920", "1280")
+        })
+        {
+            var video = Read(other);
+            Assert.IsFalse(video.DolbyVision || video.DvSeparate);
+            Assert.IsNull(video.DvProfile);
+            Assert.IsNull(video.DvLayer);
+        }
+    }
+
+    [TestMethod]
     public void DolbyVisionLayerUsesAllThreeComponentsAndTheFixedPointScale()
     {
         Assert.AreEqual("MEL", Layer(Mel));

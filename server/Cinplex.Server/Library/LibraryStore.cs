@@ -36,6 +36,8 @@ public sealed partial class LibraryStore(FolderStore folders)
             return null;
 
         var disc = trail[^1].Kind == EntryKind.BluRay ? ReadDisc(command, trail[^1].Id) : null;
+        if (disc?.Main is { } main)
+            trail[^1] = WithDiscAnalysis(command, trail[^1], main);
         command.Parameters.Clear();
         command.Parameters.AddWithValue("$source", source);
         command.Parameters.AddWithValue("$parent", trail[^1].Key);
@@ -45,7 +47,7 @@ public sealed partial class LibraryStore(FolderStore folders)
                    l.asset_id, COALESCE(v.redirect_id, l.variant_id),
                    COALESCE(a.video, json_extract(a.preview, '$.Video')), a.issue,
                    CASE WHEN e.id = $video THEN COALESCE(a.tracks, json_extract(a.preview, '$.Tracks')) END
-            FROM media_entries e LEFT JOIN video_analysis a ON e.kind = 'Video' AND e.id = a.entry_id
+            FROM media_entries e LEFT JOIN video_analysis a ON e.kind IN ('Video','Clip') AND e.id = a.entry_id
               AND e.data_revision = a.data_revision AND e.size = a.size AND e.modified_utc = a.modified_utc
             LEFT JOIN asset_locations l ON l.entry_id = e.id AND e.kind <> 'Folder'
             LEFT JOIN video_variants v ON v.id = l.variant_id
@@ -99,7 +101,7 @@ public sealed partial class LibraryStore(FolderStore folders)
             row.IsDBNull(1) ? null : row.GetString(1), row.IsDBNull(2) ? null : row.GetString(2));
     }
 
-    internal bool SetPlaylist(long source, long directory, string? number, string? key)
+    internal bool SetPlaylist(long source, long directory, string? number, string? key, Action<string>? selected = null)
     {
         using var db = folders.Open();
         using var transaction = db.BeginTransaction();
@@ -129,6 +131,7 @@ public sealed partial class LibraryStore(FolderStore folders)
         new CatalogWriter(transaction).Refresh([directory]);
         transaction.Commit();
         folders.NotifyCatalog();
+        selected?.Invoke(trail[^1].RelativePath);
         return true;
     }
 

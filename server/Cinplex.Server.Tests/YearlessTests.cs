@@ -240,6 +240,63 @@ public sealed partial class TmdbTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DiscWithYearRestoresOneInitialBeforeLookupAndRechecksOnlyOnXmlChange(bool upgrade)
+    {
+        using var index = new Index();
+        var disc = new TestDisc(index.Temp.Create(@"Видео\T_LIGHTHOUSE_2019_UHD_HDR_EUR"));
+        disc.Stream("00001");
+        disc.Write("00020", ("00001", 0, 6300000 * 45));
+        var dl = Directory.CreateDirectory(Path.Combine(disc.Bdmv, "META", "DL")).FullName;
+        void Write(string lang, string label) => File.WriteAllText(Path.Combine(dl, $"bdmt_{lang}.xml"), $"""
+            <disclib xmlns:di="urn:BDA:bdmv;discinfo">
+            <di:discinfo><di:title><di:name>{label}</di:name></di:title></di:discinfo></disclib>
+            """);
+        Write("deu", "Blu-ray");
+        index.Scan(1);
+        var original = index.Movie.Sources.Single();
+        Assert.AreEqual("T LIGHTHOUSE", index.Movie.Title.Name);
+        Write("eng", "The Lighthouse");
+        if (upgrade)
+        {
+            // В старой базе XML уже прочитан, но в поиске осталось сокращение.
+            index.Sql("""
+                UPDATE bluray_discs SET analysis = json_set(analysis, '$.DiscNames', json_array('The Lighthouse'));
+                UPDATE recognition_results SET rules_version = 7 WHERE kind = 'BluRay';
+                """);
+            index.Restart();
+            Assert.AreEqual(1, index.Library.BackfillCatalog(default).Sum());
+        }
+        else
+            index.Scan(1, @"T_LIGHTHOUSE_2019_UHD_HDR_EUR\bdmv\META\DL\bdmt_eng.xml");
+        Assert.AreEqual("The Lighthouse", index.Movie.Title.Name);
+        Assert.AreEqual(2019, index.Movie.Title.Year);
+        Assert.AreEqual(original.Variant, index.Movie.Sources.Single().Variant);
+        var store = new MetadataStore(index.Store, "test");
+        store.Reconcile(default);
+        var job = store.Take(DateTime.UtcNow, 1)!;
+        Assert.AreEqual("The Lighthouse", job.Request.Title.Name);
+        Assert.IsNull(job.Request.Title.Alternate);
+        Assert.IsNull(job.Request.Title.DiscNames);
+        Assert.IsInstanceOfType<MatchedTitle>(await TmdbLookup.FindAsync(job.Request, url =>
+            url.Contains("/search/") ? Reply(Search(80)) : Reply(YearlessDetails())));
+        var revision = "SELECT revision FROM recognition_results WHERE kind='BluRay'";
+        var before = index.Sql(revision);
+        index.Scan(1);
+        Assert.AreEqual(before, index.Sql(revision));
+        Write("fra", "Tall Lighthouse");
+        index.Scan(1);
+        Assert.AreEqual("T LIGHTHOUSE", index.Movie.Title.Name);
+        Assert.IsFalse(store.IsCurrent(job));
+        Write("fra", "Blu-ray");
+        Write("eng", "The Lighthouse 2");
+        index.Scan(1);
+        Assert.AreEqual("T LIGHTHOUSE", index.Movie.Title.Name);
+        Assert.AreEqual(original.Variant, index.Movie.Sources.Single().Variant);
+    }
+
+    [TestMethod]
     public async Task YearlessDiscChecksXmlLocallyAndRejectsLateResponses()
     {
         using var index = new Index();

@@ -8,6 +8,14 @@ internal sealed partial class AssetWriter
     internal void SaveDisc(long place, long asset, AssetMatch match, DiscAnalysis analysis, string json, long scan)
     {
         // Смена одного только XML не меняет номер или временную шкалу MPLS.
+        // Для дисков с годом повторим локальный разбор в той же транзакции.
+        using var reparse = Query("""
+            UPDATE recognition_results SET rules_version = 0
+            WHERE entry_id = $place AND decision = 'MainPlaylist' AND EXISTS (
+                SELECT 1 FROM bluray_discs d WHERE d.entry_id = $place
+                  AND json_extract(d.analysis, '$.DiscNames') IS NOT json_extract($json, '$.DiscNames'))
+            """, ("$place", place), ("$json", json));
+        reparse.ExecuteNonQuery();
         using var names = Query("""
             UPDATE metadata_inputs SET dirty = 1, generation = generation + 1
             WHERE dirty = 0 AND title_id IN (

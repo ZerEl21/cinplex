@@ -257,6 +257,17 @@
                                 {
                                     <div class="location">@(source.Edition != null ? source.Location : System.IO.Path.GetDirectoryName(source.Location))</div>
                                 }
+                                @if (source.Playlist is { } playlist)
+                                {
+                                    <div class="video-meta">
+                                        <span class="badge">Blu-ray</span>
+                                        <span>@(playlist).mpls</span>
+                                        @if (entry.Video == null)
+                                        {
+                                            <span>@VideosModel.Timestamp(source.Duration!.Value)</span>
+                                        }
+                                    </div>
+                                }
                                 @if (entry.Video != null)
                                 {
                                     <partial name="_VideoSummary" model="entry.Video" />
@@ -265,15 +276,7 @@
                                         <div class="location">Предварительные данные · идёт запись</div>
                                     }
                                 }
-                                else if (source.Playlist is { } playlist)
-                                {
-                                    <div class="video-meta">
-                                        <span class="badge">Blu-ray</span>
-                                        <span>@(playlist).mpls</span>
-                                        <span>@VideosModel.Timestamp(source.Duration!.Value)</span>
-                                    </div>
-                                }
-                                else
+                                else if (source.Playlist == null)
                                 {
                                     <div class="location">@VideosModel.AnalysisMessage(entry.Issue, status)</div>
                                 }

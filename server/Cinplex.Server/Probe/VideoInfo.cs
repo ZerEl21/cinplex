@@ -5,6 +5,7 @@ internal sealed record VideoInfo(string? Container, long? DurationMs, long? Tota
     bool Pq, bool Hdr10, bool Hdr10Plus, bool DolbyVision, int? DvProfile)
 {
     public string? DvLayer { get; init; }
+    public bool DvSeparate { get; init; }
 
     // Размер класса учитывает фильмы без чёрных полос и портретные видео.
     internal string? Quality

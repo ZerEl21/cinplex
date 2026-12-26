@@ -100,6 +100,40 @@ class ClientApiTest {
     }
 
     @Test
+    fun discKeepsSeparateDvInSourceAndUsesHdr10InPlayer() {
+        responses["/api/v1/variants/41"] = """
+            {"id":31,"sourceId":11,"kind":"bluray","name":"Орбита","variantId":41,"playlist":"00001",
+             "analysis":{"preliminary":false,"container":"M2TS","totalBitRate":66000000,"codec":"HEVC",
+                "width":3840,"height":2160,"pq":true,"hdr10":true,"dolbyVision":true,
+                "dvProfile":7,"dvLayer":"MEL","dvSeparate":true,
+                "audio":[{"index":2,"codec":"Dolby TrueHD","channels":8,"layout":"7.1","default":false,"forced":false}],
+                "subtitles":[{"index":3,"codec":"PGS","default":false,"forced":false}]}}
+        """
+        responses["/api/v1/variants/41/playlist"] = """
+            {"variantId":41,"version":"v1","parts":[
+              {"clipId":42,"location":"/media/42/abc","start45":1,"duration45":45000}
+            ]}
+        """
+        val video = client.prepare(client.details(file.copy(kind = Kind.FEATURE)))
+        val info = requireNotNull(video.analysis)
+        assertEquals(66_000_000L, video.totalBitRate)
+        assertEquals(
+            listOf("Blu-ray", "4K", "HEVC", "Dolby Vision 7 MEL", "HDR10", "TrueHD 7.1", "PGS"),
+            info.badges(disc = true)
+        )
+        assertEquals("Dolby Vision 7 MEL · 2 потока", info.sourceDolbyVision())
+        assertEquals("HDR10", info.hdrBadge(3840, 2160))
+        assertNull(info.hdrBadge(1920, 1080))
+        assertNull(info.hdrBadge(null, null))
+        assertNull(info.confirmedDv7)
+        assertNull(info.baseMode(7, true, true, true))
+        assertNull(info.copy(dvSeparate = false).hdrBadge(3840, 2160))
+        assertEquals(Dv7Layer.MEL, info.copy(dvSeparate = false).confirmedDv7)
+        location = "/media/41/version1"
+        assertEquals(info, client.prepare(Details(file.copy(kind = Kind.CLIP), 42L, info)).analysis)
+    }
+
+    @Test
     fun playlistRequiresVersionedClipsFromTheSameServerAndValidTimes() {
         val details = Details(file.copy(kind = Kind.BLURAY), null, null)
         val path = "/api/v1/variants/41/playlist"
@@ -165,6 +199,11 @@ class ClientApiTest {
             val info = requireNotNull(client.prepare(client.details(file)).analysis)
             val expected = if (layer == "unknown") "Dolby Vision 7" else "Dolby Vision 7 $layer"
             assertEquals(expected, info.sourceDolbyVision())
+            assertEquals(listOf(expected, "HDR10"), info.badges())
+            assertEquals(
+                listOf("Предварительно", "Dolby Vision 7", "HDR10"),
+                info.copy(preliminary = true).badges()
+            )
             assertEquals("Dolby Vision 7", info.copy(preliminary = true).sourceDolbyVision())
             assertEquals("Dolby Vision 8", info.copy(dvProfile = 8).sourceDolbyVision())
             assertEquals(HdrMode.HDR10, info.baseMode(7, true, false, false))

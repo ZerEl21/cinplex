@@ -249,7 +249,8 @@ public sealed class ClientApiTests
         Assert.AreEqual(info.GetRawText(), variant.GetProperty("analysis").GetRawText());
         Fields(info, "preliminary", "container", "durationMs", "totalBitRate", "codec", "width", "height",
             "interlaced", "fps", "videoBitRate", "pq", "hdr10", "hdr10Plus", "dolbyVision", "dvProfile",
-            "dvLayer", "audio", "subtitles");
+            "dvLayer", "dvSeparate", "audio", "subtitles");
+        Assert.IsFalse(info.GetProperty("dvSeparate").GetBoolean());
         Assert.AreEqual("FEL", info.GetProperty("dvLayer").GetString());
         Assert.IsFalse(info.GetProperty("preliminary").GetBoolean());
         Assert.AreEqual(96000000, info.GetProperty("totalBitRate").GetInt64());
@@ -308,6 +309,86 @@ public sealed class ClientApiTests
         Assert.AreEqual(0, (await Get(Api + "/sources")).GetArrayLength());
         await Missing($"{Source}/directories/{directory}");
         await Missing($"{Source}/videos/{id}");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task DiscAnalysisFollowsSelectedClipsInCatalogTreeAndPlayback(bool direct)
+    {
+        var disc = new TestDisc(Path.Combine(root, "Орбита (2020)"));
+        const uint end = 135_000_000;
+        disc.Stream("00001");
+        disc.Stream("00002");
+        disc.Stream("00009");
+        disc.ClipInfo("00001", 0, end);
+        disc.ClipInfo("00002", 0, end);
+        if (direct)
+            disc.Write("00020", ("00001", 0, end));
+        else
+            disc.Write("00020", ("00001", 45000, end), ("00002", 0, end));
+        await Start();
+        long Scan() => new MediaScanner(library).Scan(folders.List().Single(), _ => { }, default).Scan;
+        var scan = Scan();
+        var pending = library.PendingVideos(1, scan, default);
+        var clips = pending.Files.Where(e => e.Kind == EntryKind.Clip).ToArray();
+        Assert.AreEqual(direct ? 1 : 2, pending.Clips);
+        Assert.AreEqual(pending.Clips, clips.Length);
+        Assert.IsFalse(clips.Any(e => e.Name == "00009.M2TS"));
+        var film = library.Titles(false).Single();
+        var source = library.Card(false, film.Id)!.Sources.Single();
+        var url = $"{Api}/variants/{source.Variant}";
+        var analysis = FfprobeTests.Parse();
+        var result = new ProbeResult(analysis with
+        {
+            Video = analysis.Video with { Container = "M2TS", DvSeparate = true, DvLayer = "MEL" }
+        });
+        foreach (var clip in clips)
+        {
+            Assert.AreEqual(JsonValueKind.Null, (await Get(url)).GetProperty("analysis").ValueKind);
+            Assert.IsTrue(library.TrySaveVideo(1, clip, result, default));
+            var fileInfo = (await Get($"{Source}/videos/{clip.Id}")).GetProperty("analysis");
+            Assert.IsTrue(fileInfo.GetProperty("dvSeparate").GetBoolean());
+            Assert.AreEqual("MEL", fileInfo.GetProperty("dvLayer").GetString());
+        }
+        var variant = await Get(url);
+        Assert.AreEqual(direct ? "clip" : "bluray", variant.GetProperty("kind").GetString());
+        var video = variant.GetProperty("analysis");
+        Assert.AreEqual(3840, video.GetProperty("width").GetInt32());
+        Assert.AreEqual(3, video.GetProperty("audio").GetArrayLength());
+        Assert.AreEqual(2, video.GetProperty("subtitles").GetArrayLength());
+        Assert.IsTrue(video.GetProperty("hdr10").GetBoolean());
+        Assert.IsTrue(video.GetProperty("dvSeparate").GetBoolean());
+        var card = library.Card(false, film.Id)!.Sources.Single();
+        Assert.AreEqual("4K", card.Entry.Video?.Quality);
+        Assert.AreEqual(direct ? 3000000L : 5999000L, card.Entry.Video?.DurationMs);
+        Assert.AreEqual(source.Variant, card.Variant);
+        foreach (var address in new[] { $"/movies/{film.Id}?variant={card.Variant}", $"/videos?source=1&directory={card.Entry.Id}" })
+        {
+            var html = WebUtility.HtmlDecode(await client.GetStringAsync(address));
+            Assert.Contains("00020.mpls", html);
+            Assert.Contains("Dolby Vision P7 MEL", html);
+            Assert.Contains("HDR10", html);
+            Assert.Contains("Atmos", html);
+            Assert.Contains("PGS", html);
+            Assert.DoesNotContain("Файл изменён", html);
+        }
+        if (!direct)
+        {
+            Assert.AreEqual(5999000L, video.GetProperty("durationMs").GetInt64());
+            Assert.AreEqual(JsonValueKind.Null, video.GetProperty("totalBitRate").ValueKind);
+        }
+        Assert.IsFalse(library.PendingVideos(1, Scan(), default).Files.Any(e => e.Kind == EntryKind.Clip));
+        disc.Stream("00001", 2);
+        var changed = library.PendingVideos(1, Scan(), default).Files.Single(e => e.Kind == EntryKind.Clip);
+        Assert.IsFalse(library.TrySaveVideo(1, clips.Single(e => e.Name == changed.Name), result, default));
+        Assert.IsNull(library.Card(false, film.Id)!.Sources.Single().Entry.Video);
+        Assert.IsTrue(library.TrySaveVideo(1, changed, new ProbeResult(analysis), default));
+        var newCard = library.Card(false, film.Id)!.Sources.Single();
+        if (!direct)
+            Assert.IsNull(newCard.Entry.Video);
+        else
+            Assert.IsFalse(newCard.Entry.Video!.DvSeparate);
     }
 
     [TestMethod]

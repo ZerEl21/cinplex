@@ -115,7 +115,8 @@ public sealed class VideoAnalysisTests
         Assert.AreEqual("00020", library.Browse(source.Id, id)!.Disc!.ManualNumber);
 
         var probe = new Stub((_, _) => Success());
-        Assert.AreEqual(new AnalysisProgress(1, 1), await ScanAsync(library, source, probe));
+        Assert.AreEqual(new AnalysisProgress(2, 2), await ScanAsync(library, source, probe));
+        Assert.AreEqual("4K", library.Browse(source.Id, id)!.Trail.Last().Video?.Quality);
 
         // Модель базы 3.1 уже содержит анализ, но ещё не знает интервала проверки.
         using (var db = upgraded.Open())
@@ -132,7 +133,8 @@ public sealed class VideoAnalysisTests
         Assert.AreEqual("00020", library.Browse(source.Id, id)!.Disc!.ManualNumber);
         Assert.AreEqual(3, library.Browse(source.Id, video: file.Id)!.Children.Single(e => e.Id == file.Id).Tracks?.Audio.Length);
         await ScanAsync(library, source, probe);
-        CollectionAssert.AreEqual(new[] { "Эпизод.mkv" }, probe.Calls);
+        CollectionAssert.AreEquivalent(new[] { "Эпизод.mkv", "00001.M2TS" }, probe.Calls);
+        probe.Calls.Clear();
         LibraryEntry Read() => library.Browse(source.Id, video: file.Id)!.Children.Single(e => e.Id == file.Id);
         Assert.AreEqual("4K", Read().Video?.Quality);
         Assert.AreEqual(3, Read().Tracks?.Audio.Length);
@@ -163,7 +165,7 @@ public sealed class VideoAnalysisTests
             Assert.AreEqual("00020", library.Browse(source.Id, id)!.Disc!.ManualNumber);
         }
         await ScanAsync(library, source, probe);
-        Assert.AreEqual(1, probe.Calls.Count);
+        Assert.IsEmpty(probe.Calls);
 
         File.SetLastWriteTimeUtc(movie, File.GetLastWriteTimeUtc(movie).AddMinutes(1));
         await ScanAsync(library, source, probe);
@@ -172,7 +174,7 @@ public sealed class VideoAnalysisTests
         File.SetLastWriteTimeUtc(movie, modified);
         File.WriteAllText(Path.Combine(root, "Новый.mp4"), "new");
         await ScanAsync(library, source, probe);
-        CollectionAssert.AreEqual(new[] { "Эпизод.mkv", "Эпизод.mkv", "Эпизод.mkv", "Новый.mp4" }, probe.Calls);
+        CollectionAssert.AreEqual(new[] { "Эпизод.mkv", "Эпизод.mkv", "Новый.mp4" }, probe.Calls);
 
         Directory.Move(root, root + "-offline");
         Assert.IsNull(await ScanAsync(library, source, probe));
@@ -180,7 +182,7 @@ public sealed class VideoAnalysisTests
         Assert.AreEqual(3, Read().Tracks?.Audio.Length);
         Directory.Move(root + "-offline", root);
         await ScanAsync(library, source, probe);
-        Assert.AreEqual(4, probe.Calls.Count);
+        Assert.AreEqual(3, probe.Calls.Count);
         store.Remove(source.Id);
         using var verify = store.Open();
         using var count = verify.CreateCommand();

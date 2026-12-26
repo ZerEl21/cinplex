@@ -641,7 +641,10 @@ private fun Diagnostics(
     ) {
         DiagnosticLine("Исходник", source.ifEmpty { video.name.substringAfterLast('.', "—").uppercase(Locale.ROOT) })
         DiagnosticLine("Видео", label)
-        hdr.displayed?.let { DiagnosticLine("Поток декодера", it.description) }
+        val format = active.player.videoFormat
+        val decoderStream = hdr.displayed?.description ?: info?.takeIf { it.dvSeparate }
+            ?.hdrBadge(format?.width, format?.height)?.let { "HEVC · $it · без второй дорожки DV" }
+        decoderStream?.let { DiagnosticLine("Поток декодера", it) }
         DiagnosticLine("Декодер", metrics.videoDecoder)
         DiagnosticLine("Звук", sound)
         DiagnosticLine("Декодер", audio.decoder.takeIf { sound != null })

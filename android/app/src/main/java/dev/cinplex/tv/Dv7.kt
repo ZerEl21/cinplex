@@ -13,7 +13,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 internal enum class Dv7Layer { FEL, MEL }
 
 internal val Analysis.confirmedDv7: Dv7Layer?
-    get() = if (!preliminary && codec == "HEVC" && dolbyVision && dvProfile == 7 && pq && hdr10) {
+    get() = if (!preliminary && !dvSeparate && codec == "HEVC" && dolbyVision && dvProfile == 7 && pq && hdr10) {
         Dv7Layer.entries.firstOrNull { it.name == dvLayer }
     } else {
         null

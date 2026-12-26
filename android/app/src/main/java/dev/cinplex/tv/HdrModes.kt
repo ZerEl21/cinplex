@@ -19,6 +19,7 @@ internal fun Analysis.baseMode(
     plusDisplay: Boolean,
     plusDecoder: Boolean
 ): HdrMode? {
+    if (dvSeparate) return null
     if (!dolbyVision || dvProfile != profile || profile !in 7..8 || !hdr10 || !pq || !hdr10Display) return null
     if (!hdr10Plus || !plusDisplay) return HdrMode.HDR10
     return if (plusDecoder) HdrMode.HDR10_PLUS else null

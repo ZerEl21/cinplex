@@ -35,12 +35,12 @@ internal sealed class Ffprobe(string? executable, TimeSpan timeout) : IVideoProb
         // Только начальные пакеты. HDR10+ и RPU могут быть видны лишь на кадре.
         "-skip_frame", "nokey", "-read_intervals", "%+#24",
         "-show_entries", Headers + ":format=duration,bit_rate:" +
-            "stream=codec_tag_string,profile,field_order,duration," +
+            "stream=id,codec_tag_string,profile,field_order,duration," +
             "avg_frame_rate,r_frame_rate,bit_rate,channels,channel_layout,pix_fmt,color_transfer,color_primaries,bits_per_raw_sample:" +
             "stream_side_data=side_data_type,dv_profile,bl_present_flag,el_present_flag,rpu_present_flag:" +
             // Секция целиком включает три component RPU. Отдельный запрос component
             // в ffprobe 6.1 также выводит справочник всех форматов пикселей.
-            "frame=stream_index:frame_side_data",
+            "frame=stream_index,pts:frame_side_data",
         "-of", "json=compact=1", "-i"
     ];
 

@@ -106,17 +106,19 @@ internal fun resolution(w: Int, h: Int, interlaced: Boolean) = when {
     else -> null
 }
 
-internal fun Analysis.badges(): List<String> = buildList {
+internal fun Analysis.badges(disc: Boolean = false): List<String> = buildList {
+    if (disc) add("Blu-ray")
     if (preliminary) add("Предварительно")
     resolution(width ?: 0, height ?: 0, interlaced)?.let { add(it) }
     codec?.let { add(it) }
-    if (dolbyVision) add(dvProfile?.let { "Dolby Vision $it" } ?: "Dolby Vision")
+    if (dolbyVision) add(dolbyVisionBadge() ?: "Dolby Vision")
     if (hdr10Plus) {
         add("HDR10+")
     } else if (hdr10) {
         add("HDR10")
     }
     addAll(audio.mapNotNull { it.formatLabel() }.distinct())
+    if (disc) addAll(subtitles.mapNotNull { it.codec }.distinct())
 }
 
 internal fun Choice.label() = listOfNotNull(edition, quality, playlist, entry.name).joinToString("   ·   ")

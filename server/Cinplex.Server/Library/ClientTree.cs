@@ -122,7 +122,7 @@ public sealed partial class LibraryStore
             JOIN media_entries e ON e.id = l.entry_id AND e.present
             JOIN media_folders f ON f.id = e.source_id AND f.enabled
             LEFT JOIN media_entries p ON p.source_id = f.id AND p.path_key = e.parent_key
-            LEFT JOIN video_analysis a ON e.kind = 'Video' AND a.entry_id = e.id AND a.data_revision = e.data_revision
+            LEFT JOIN video_analysis a ON e.kind IN ('Video','Clip') AND a.entry_id = e.id AND a.data_revision = e.data_revision
               AND a.size = e.size AND a.modified_utc = e.modified_utc
             WHERE s.variant_id = $variant AND v.redirect_id IS NULL
             ORDER BY e.unreadable, e.id LIMIT 1
@@ -143,6 +143,8 @@ public sealed partial class LibraryStore
         ReadProgress(command, [entry]);
         var target = ReadTargets(command, [entry], null, null).GetValueOrDefault(variant);
         var main = entry.Kind == EntryKind.BluRay ? ReadDisc(command, entry.Id)?.Main : null;
+        if (main != null)
+            entry = WithDiscAnalysis(command, entry, main);
         return new(source, parent, name, entry, target, main?.Number, (main?.Duration + 22) / 45 ?? entry.Video?.DurationMs);
     }
 }

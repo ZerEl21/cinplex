@@ -49,6 +49,14 @@
             </form>
         }
     </div>
+    @if (current == main && Model.Tree.Trail[^1].Video is { } video)
+    {
+        <partial name="_VideoSummary" model="video" />
+        <details>
+            <summary>Характеристики и дорожки основного фильма</summary>
+            <partial name="_Video" model="Model.Tree.Trail[^1]" />
+        </details>
+    }
     @if (Model.SelectionChanged)
     {
         <p class="missing" role="alert">Выбор не сохранён. Проверьте обновлённый список плейлистов.</p>

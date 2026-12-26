@@ -164,7 +164,8 @@ public sealed class VariantMigrationTests
         store.SetEnabled(2, false);
         var old = new LibraryStore(store);
         var (scan, _) = new MediaScanner(old).Scan(store.List()[0], _ => { }, default);
-        var cached = old.PendingVideos(1, scan, default).Files.Single();
+        // Раньше в кеш попадал только соседний MKV.
+        var cached = old.PendingVideos(1, scan, default).Files.Single(e => e.Kind == EntryKind.Video);
         Assert.IsTrue(old.TrySaveVideo(1, cached, new ProbeResult(FfprobeTests.Parse()), default));
         var tree = old.Browse(1)!;
         var main = tree.Disc!.Main!;
@@ -176,19 +177,22 @@ public sealed class VariantMigrationTests
 
         var upgraded = new FolderStore(temp.Data);
         var library = new LibraryStore(upgraded);
-        using var queue = new ScanQueue(upgraded, library, new Ffprobe(null, TimeSpan.FromSeconds(1)));
+        var probe = new AutoScanTests.Probe();
+        using var queue = new ScanQueue(upgraded, library, probe, new ScanTiming { Stable = TimeSpan.Zero });
         await queue.StartAsync(default);
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            while ((long)Execute(upgraded, "SELECT COUNT(*) FROM asset_locations")! < 4)
+            while ((long)Execute(upgraded, "SELECT COUNT(*) FROM asset_locations")! < 4 ||
+                queue.Sources()[0].Status?.Analysis is not { Completed: 2 })
                 await Task.Delay(20, timeout.Token);
 
             var current = library.Browse(1, video: cached.Id)!;
             Assert.AreEqual("00020", current.Disc!.ManualNumber);
             Assert.IsNotNull(current.Trail.Single().VariantId);
             Assert.IsTrue(current.Children.Any(e => e.Id == cached.Id && e.VariantId.HasValue && e.Tracks is not null));
-            Assert.IsTrue(queue.Sources()[0].Status?.Analysis is { Completed: 1, MissingTool: false });
+            Assert.AreEqual("00001.M2TS", probe.Calls.Single().Name);
+            Assert.AreEqual("4K", current.Trail.Single().Video?.Quality);
             Assert.AreEqual(1L, Execute(upgraded, "SELECT COUNT(*) FROM assets WHERE created_utc IS NULL"));
         }
         finally

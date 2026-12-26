@@ -28,8 +28,9 @@ internal sealed class VideoAnalyzer(LibraryStore store, IVideoProbe probe, Media
             token.ThrowIfCancellationRequested();
             // Полный обход передаёт все доступные видео. Сохранённое дерево
             // непрочитанной ветки при этом не повод снова открывать её файлы.
-            var (files, errors) = store.PendingVideos(source.Id, scan, token,
+            var (files, errors, clips) = store.PendingVideos(source.Id, scan, token,
                 changes is { Full: false } ? pending.Keys : null);
+            total += clips;
             var next = new Dictionary<long, Work>();
             foreach (var file in files)
             {
@@ -197,7 +198,7 @@ internal sealed class VideoAnalyzer(LibraryStore store, IVideoProbe probe, Media
                 if (file.RefreshDvLayer && file.CachedEmbedded != null)
                     result = result with { Metadata = null };
             }
-            if (result.Metadata is { } metadata)
+            if (file.Kind == EntryKind.Video && result.Metadata is { } metadata)
             {
                 var (info, thumbnail) = PosterExtractor.Extract(stream, file.CachedFormat ?? result.Analysis?.Video.Container,
                     metadata with { Poster = null, Selected = null }, token);

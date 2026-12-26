@@ -46,7 +46,7 @@ internal sealed partial class CatalogWriter(SqliteTransaction transaction, Cance
     }
 
     private sealed record Input(long Entry, string Root, string Path, EntryKind Kind, bool Present,
-        long Asset, long? Variant, string? Playlist, long? EmbeddedRevision, string? Embedded);
+        long Asset, long? Variant, string? Playlist, long? EmbeddedRevision, string? Embedded, string? DiscNames);
 
     internal void Refresh(IEnumerable<long> entries, bool force = false)
     {
@@ -59,7 +59,8 @@ internal sealed partial class CatalogWriter(SqliteTransaction transaction, Cance
                        COALESCE(v.redirect_id, l.variant_id) AS variant,
                        CASE WHEN e.kind = 'BluRay' AND l.variant_id IS NOT NULL
                             THEN COALESCE(d.manual_number, json_extract(d.analysis, '$.Automatic')) END AS playlist,
-                       a.data_revision AS embedded_revision, a.embedded
+                       a.data_revision AS embedded_revision, a.embedded,
+                       CASE WHEN e.kind = 'BluRay' THEN json_extract(d.analysis, '$.DiscNames') END
                 FROM media_entries e JOIN media_folders f ON f.id = e.source_id
                 JOIN asset_locations l ON l.entry_id = e.id
                 LEFT JOIN video_variants v ON v.id = l.variant_id
@@ -82,7 +83,8 @@ internal sealed partial class CatalogWriter(SqliteTransaction transaction, Cance
                 changes.Add(new(rows.GetInt64(0), Path.GetFileName(rows.GetString(1)), rows.GetString(2),
                     Enum.Parse<EntryKind>(rows.GetString(3)), rows.GetBoolean(4), rows.GetInt64(5),
                     rows.IsDBNull(6) ? null : rows.GetInt64(6), rows.IsDBNull(7) ? null : rows.GetString(7),
-                    rows.IsDBNull(8) ? null : rows.GetInt64(8), rows.IsDBNull(9) ? null : rows.GetString(9)));
+                    rows.IsDBNull(8) ? null : rows.GetInt64(8), rows.IsDBNull(9) ? null : rows.GetString(9),
+                    rows.IsDBNull(10) ? null : rows.GetString(10)));
         }
         if (changes.Count == 0)
             return;
@@ -128,7 +130,8 @@ internal sealed partial class CatalogWriter(SqliteTransaction transaction, Cance
 
     private void Parse(Input input)
     {
-        var name = VideoNameParser.Parse(input.Path, input.Kind, input.Root, input.Playlist != null);
+        var name = VideoNameParser.Parse(input.Path, input.Kind, input.Root, input.Playlist != null,
+            input.DiscNames == null ? null : JsonSerializer.Deserialize<string[]>(input.DiscNames));
         if (input.Embedded != null)
             name = VideoNameParser.WithContainer(name, input.Path, JsonSerializer.Deserialize<EmbeddedInfo>(input.Embedded)!);
         var decision = name.Decision.ToString();

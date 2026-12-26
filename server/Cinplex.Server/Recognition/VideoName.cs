@@ -11,7 +11,7 @@ internal enum NameDecision
     ExtraNeedsOwner, DiscClip, NoMainPlaylist, SeriesDisc, ConflictingType
 }
 
-internal enum NameSource { File, Folder, SeasonFolder, Disc, Container }
+internal enum NameSource { File, Folder, SeasonFolder, Disc, Container, DiscXml }
 internal enum TitleScript { Cyrillic, Latin, Other }
 
 internal sealed record NameTitle(string Text, NameSource Source)
@@ -56,6 +56,7 @@ internal sealed class NamePart(NameSource source)
     public List<IdHint> Ids { get; set; } = [];
     public NameDecision? Problem { get; set; }
     public string? ContainerTitle { get; set; }
+    public string? AbbreviatedTitle { get; set; }
     public string? Cover { get; set; }
     public int? CoverIndex { get; set; }
     public string? Ignored { get; set; }
@@ -64,7 +65,7 @@ internal sealed class NamePart(NameSource source)
 
 internal sealed record VideoName(NameDecision Decision, params NamePart[] Evidence)
 {
-    internal const int RulesVersion = 7;
+    internal const int RulesVersion = 8;
 
     internal NameKind Kind => Decision switch
     {

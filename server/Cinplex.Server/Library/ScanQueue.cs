@@ -92,7 +92,7 @@ public sealed class ScanQueue : BackgroundService
             active.GetValueOrDefault(folder.Id) ?? results.GetValueOrDefault(folder.Id))).ToList();
     }
 
-    public void Schedule(long? id = null)
+    public void Schedule(long? id = null, string? discPath = null)
     {
         lock (gate)
         {
@@ -105,7 +105,10 @@ public sealed class ScanQueue : BackgroundService
 
                 if (!watches.TryGetValue(folder.Id, out var watch))
                     watches.Add(folder.Id, watch = new SourceWatch(folder, timing));
-                watch.RequestFull(DateTime.MinValue);
+                if (!string.IsNullOrEmpty(discPath) && id != null)
+                    watch.Changed(Path.Combine(discPath, "BDMV"), DateTime.MinValue);
+                else
+                    watch.RequestFull(DateTime.MinValue);
                 Enqueue(watch, DateTime.UtcNow);
             }
         }
@@ -257,7 +260,7 @@ public sealed class ScanQueue : BackgroundService
                         job.Status = progress;
                     Changed();
                 }, linked.Token, changes, path => job.Watch.RetryScan(path, DateTime.UtcNow));
-                if (status.State is ScanState.Ready or ScanState.Partial && status.Videos > 0)
+                if (status.State is ScanState.Ready or ScanState.Partial && (status.Videos > 0 || status.Discs > 0))
                 {
                     var analyzer = AnalyzerFor(job, linked.Token);
                     analyzer.Update(scan, status.Videos, linked.Token, status.CheckedUtc!.Value + timing.Stable, changes);
@@ -316,7 +319,8 @@ public sealed class ScanQueue : BackgroundService
                 // Обход может заметить потерю корня раньше наблюдателя.
                 if (job.Status.State == ScanState.Unavailable)
                     folders.StopTransfers(id);
-                if (job.Status.State is ScanState.Unavailable or ScanState.Failed || job.Status.Videos == 0)
+                if (job.Status.State is ScanState.Unavailable or ScanState.Failed ||
+                    job.Status.Videos == 0 && job.Status.Discs == 0)
                     CancelAnalysis(id);
                 if (!job.Status.Busy)
                     finished[id] = job.Status;

@@ -8,6 +8,28 @@ namespace Cinplex.Server.Tests;
 public sealed class VideoNameParserTests
 {
     [TestMethod]
+    public void OnlyTheFirstInitialOfADatedDiscWithOneConfirmedExpansionCanChange()
+    {
+        const string path = "T_SILVER_SKY_2020_UHD_HDR_EUR";
+        const string full = "The Silver Sky";
+        VideoName Disc(params string[] labels) => Parse(path, EntryKind.BluRay, hasMainPlaylist: true, discNames: labels);
+        var result = Disc("Ciel argenté", full, "THE SILVER SKY");
+        Assert.AreEqual(full, result.Titles.Single().Text);
+        Assert.AreEqual(full, Disc("THE SILVER SKY", full).Titles.Single().Text);
+        Assert.AreEqual(NameSource.DiscXml, result.Titles.Single().Source);
+        Assert.AreEqual("T SILVER SKY", result.Evidence.Single().AbbreviatedTitle);
+        Assert.AreEqual(2020, result.Year);
+        foreach (var other in new[] { "Tiny Silver Sky", "T Silver Sky" })
+            Assert.AreEqual("T SILVER SKY", Disc(full, other).Titles.Single().Text);
+        foreach (var other in new[] { "The Silver Sky 2", "A Silver Sky", "The Sky", "The/Silver Sky" })
+            Assert.AreEqual("T SILVER SKY", Disc(other).Titles.Single().Text);
+        Assert.AreEqual("T SILVER SKY", Parse("T_SILVER_SKY", EntryKind.BluRay,
+            hasMainPlaylist: true, discNames: [full]).Titles.Single().Text);
+        Assert.AreEqual(NameDecision.NoMainPlaylist, Parse(path, EntryKind.BluRay, discNames: [full]).Decision);
+        Assert.AreEqual("T SILVER SKY", Parse(path + ".mkv", discNames: [full]).Titles.Single().Text);
+    }
+
+    [TestMethod]
     [DataRow("Маяк (2019)/The.Lighthouse.2019.1080p.BluRay.x264-GRP.mkv")]
     [DataRow(@"The Lighthouse (2019)\Маяк.2019.1080p.BluRay.x264-GRP.MKV")]
     [DataRow("Маяк (The Lighthouse) (2019) 1080p BluRay x264-GRP.mkv")]

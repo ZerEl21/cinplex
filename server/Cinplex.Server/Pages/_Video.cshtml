@@ -72,6 +72,11 @@
             </div>
         }
     }
-    <p>Файл изменён @(new DateTime(Model.ModifiedUtc!.Value, DateTimeKind.Utc).ToLocalTime().ToString("dd.MM.yyyy HH:mm")).
-        Прочерк означает, что данных нет.</p>
+    <p>
+        @if (Model.ModifiedUtc is long modified)
+        {
+            <text>Файл изменён @(new DateTime(modified, DateTimeKind.Utc).ToLocalTime().ToString("dd.MM.yyyy HH:mm")).</text>
+        }
+        Прочерк означает, что данных нет.
+    </p>
 </div>
