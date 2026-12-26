@@ -194,6 +194,7 @@ public sealed class FolderStore
         command.CommandText = MetadataSchema.Create;
         command.ExecuteNonQuery();
         AddColumn("metadata_inputs", "episode_fingerprint", "TEXT");
+        AddColumn("metadata_inputs", "namesake_ms", "INTEGER");
         AddColumn("metadata_snapshots", "imdb_id", "TEXT");
         AddColumn("metadata_snapshots", "backdrop", "TEXT");
         AddColumn("metadata_snapshots", "tmdb_id", "TEXT");
@@ -205,19 +206,34 @@ public sealed class FolderStore
         AddColumn("metadata_jobs", "lookup_version", "INTEGER NOT NULL DEFAULT 1");
         AddColumn("metadata_jobs", "translation", "TEXT");
         AddColumn("metadata_jobs", "manual", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("metadata_jobs", "duration_ms", "INTEGER");
         AddColumn("artwork_jobs", "manual_utc", "INTEGER");
         AddColumn("artwork_jobs", "selection_version", "INTEGER NOT NULL DEFAULT 1");
         AddColumn("artwork_files", "tmdb_image", "INTEGER");
         // Расширение поиска не отменяет проверенных карточек и их сроков.
         // Подбираем старые отказы один раз, даже если срок повтора не задан.
         command.CommandText = """
+            -- При ручном обновлении старый отказ КП мог сбросить дату уже
+            -- назначенного повтора TMDB. Действующие сроки не сокращаем.
+            UPDATE metadata_jobs AS j SET next_attempt_utc = 0, lookup_version = $version
+            WHERE j.provider = $tmdb AND j.kind = 'Title' AND j.lookup_version < 6
+              AND j.status IN ('Pending','Retry') AND j.next_attempt_utc IS NULL AND j.reason IS NOT 'Covered'
+              AND NOT EXISTS (SELECT 1 FROM metadata_links l WHERE l.title_id = j.title_id)
+              AND EXISTS (SELECT 1 FROM metadata_jobs p JOIN titles t ON t.id = p.title_id
+                  WHERE p.title_id = j.title_id AND t.kind = 'Movie' AND t.year IS NOT NULL
+                    AND p.provider IN ($pk, $ku) AND p.kind = 'Title' AND p.lookup_version < 6
+                    AND p.reason = 'Ambiguous' AND (p.match_issue IS NULL OR p.match_issue = 'MultipleCandidates'));
             UPDATE metadata_jobs SET status = 'Pending', reason = NULL, match_issue = NULL, candidates = NULL,
                 next_attempt_utc = 0, lookup_version = $version
             WHERE kind = 'Title' AND status = 'NoMatch' AND lookup_version < $version
               AND ((provider IN ($pk, $ku) AND lookup_version < 2)
-                  OR (provider = $tmdb AND reason = 'Ambiguous' AND match_issue = 'Confirmation'
+                  OR (provider = $tmdb AND lookup_version < 5 AND reason = 'Ambiguous' AND match_issue = 'Confirmation'
                       AND EXISTS (SELECT 1 FROM titles t WHERE t.id = metadata_jobs.title_id
                           AND t.year IS NULL AND (t.kind = 'Movie' OR (t.kind = 'Series' AND metadata_jobs.lookup_version < 4))))
+                  OR (lookup_version < 6 AND provider IN ($tmdb, $pk, $ku)
+                      AND (match_issue = 'MultipleCandidates' OR (reason = 'Ambiguous' AND match_issue IS NULL))
+                      AND EXISTS (SELECT 1 FROM titles t WHERE t.id = metadata_jobs.title_id
+                          AND t.kind = 'Movie' AND t.year IS NOT NULL))
                   OR (provider = $tmdb AND lookup_version < 3 AND reason = 'Ambiguous' AND match_issue = 'IncompleteSearch'
                       AND EXISTS (SELECT 1 FROM titles t WHERE t.id = metadata_jobs.title_id
                           AND t.kind = 'Movie' AND t.year IS NULL)))

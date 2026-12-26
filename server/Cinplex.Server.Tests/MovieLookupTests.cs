@@ -219,7 +219,7 @@ public sealed class MovieLookupTests
             if (conflict)
                 Assert.AreEqual("2", ((MatchedTitle)second).Id.Value);
             else
-                Assert.AreEqual(new NoMatch(Rejection.Ambiguous), second);
+                Assert.AreEqual(new NoMatch(Rejection.Ambiguous, Issue: MatchIssue.MultipleCandidates), second);
         }
     }
 }

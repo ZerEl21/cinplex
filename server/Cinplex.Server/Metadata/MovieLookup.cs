@@ -13,7 +13,33 @@ internal static class MovieLookup
     internal const string PK = "poiskkino";
     internal const string KU = "unofficial";
     internal const string KpId = "kinopoisk";
-    internal const int LookupVersion = 5;
+    internal const int LookupVersion = 6;
+
+    internal static int? Runtime(JsonElement data, string key) =>
+        int.TryParse(Field(data, key), NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value > 0
+            ? value : null;
+
+    // Отличаем уверенное совпадение от ближайшего из нескольких монтажей.
+    // Даже один неизвестный или близкий хронометраж оставляет выбор открытым.
+    internal static MatchedTitle? ByDuration(TitleQuery title, List<MatchedTitle> matches)
+    {
+        if (title.DurationMs is not > 0 || title.Year == null || matches.Count is < 2 or > 3)
+            return null;
+        var duration = title.DurationMs.Value;
+        MatchedTitle? winner = null;
+        foreach (var movie in matches)
+        {
+            if (movie.RuntimeMinutes is not > 0 || movie.Year != title.Year)
+                return null;
+            var delta = Math.Abs(duration - movie.RuntimeMinutes.Value * 60_000L);
+            if (delta > 360_000 && delta > duration / 20)
+                continue;
+            if (delta > 120_000 || winner != null)
+                return null;
+            winner = movie;
+        }
+        return winner == null ? null : winner with { ByDuration = true };
+    }
 
     // Сохраняем только проверенную форму публичного URL из ответа PK.
     // Сначала проверяем orig, затем исходную ссылку.
@@ -178,7 +204,7 @@ internal static class MovieLookup
         TitleQuery Names(Candidate movie) => crossName != null && movie.Original != null &&
             Key(movie.Original) == Key(crossName) ? title with { Name = crossName } : expected;
         var ids = request.Candidates;
-        Candidate? selected = null;
+        Candidate[]? selected = null;
         var issue = MatchIssue.EmptySearch;
         if (explicitId != null)
         {
@@ -223,25 +249,40 @@ internal static class MovieLookup
                         return new NoMatch(items.GetArrayLength() > 0 ? Rejection.Conflict : Rejection.NoMatch, Issue: issue);
                     continue;
                 }
-                // Не разрешаем конкуренцию по месту в выдаче или по популярности.
-                if (matches.Length > 1)
-                    return new NoMatch(Rejection.Ambiguous, matches.Length <= 3 &&
-                        !HasMore(page, items.GetArrayLength()) ? matches.Select(m => m.Id).ToArray() : null,
-                        MatchIssue.MultipleCandidates);
-                selected = matches[0];
-                ids = [selected.Id];
+                var count = items.GetArrayLength();
+                var partial = HasMore(page, count) || count >= (pk ? 50 : 20) && Field(page, "total") == null;
+                if (matches.Length is 2 or 3 && partial && pk && !byId && title.DurationMs > 0)
+                {
+                    // Первые 50 результатов не образуют полного списка тёзок.
+                    // Сверяем расширенную выдачу с исходными КП ID.
+                    var wide = $"movie/search?query={query}&limit=250";
+                    var all = await YearlessLookup.ReadPrimaryAsync(wide, (await get(wide)).Data, get,
+                        row => Read(row, true), c => c.Id, maxPages: 4);
+                    var exact = all?.Where(c => Mismatch(Names(c), c, null, false, true) == null).ToArray();
+                    if (exact == null || matches.Any(hit => !exact.Any(c => c.Id == hit.Id)))
+                        return new NoMatch(Rejection.Ambiguous, Issue: MatchIssue.MultipleCandidates);
+                    matches = exact;
+                    partial = false;
+                }
+                if (matches.Length > 1 && (partial || matches.Length > 3 || byId || title.DurationMs is not > 0))
+                    return new NoMatch(Rejection.Ambiguous, matches.Length <= 3 && !partial
+                        ? matches.Select(m => m.Id).ToArray() : null, MatchIssue.MultipleCandidates);
+                selected = matches;
+                ids = matches.Select(m => m.Id).ToArray();
                 break;
             }
         }
         if (ids == null)
             return new NoMatch(Issue: issue);
 
-        MatchedTitle? result = null;
+        var verified = new List<MatchedTitle>();
         foreach (var id in ids)
         {
             var response = await get((pk ? "movie/" : "films/") + id.ToString(CultureInfo.InvariantCulture));
             var movie = Read(response.Data, pk);
-            if (movie.Id != id || selected?.Imdb != null && movie.Imdb != null && selected.Imdb != movie.Imdb)
+            var hit = selected?.First(c => c.Id == id);
+            if (movie.Id != id || hit?.Imdb != null && movie.Imdb != null && hit.Imdb != movie.Imdb ||
+                hit?.Tmdb != null && movie.Tmdb != null && hit.Tmdb != movie.Tmdb)
                 return new NoMatch(Rejection.Conflict, Issue: MatchIssue.ExternalId);
             // Справочник дал только подсказку. КП ID, IMDb, буквальное
             // оригинальное название, тип и год подтверждает подключённый API.
@@ -264,18 +305,24 @@ internal static class MovieLookup
                     continue;
                 return new NoMatch(Rejection.Conflict, Issue: mismatch);
             }
-            if (result != null)
-                return new NoMatch(Rejection.Ambiguous);
+            if (verified.Count != 0 && title.DurationMs is not > 0)
+                return new NoMatch(Rejection.Ambiguous, Issue: MatchIssue.MultipleCandidates);
             var backdrop = pk && response.Data.TryGetProperty("backdrop", out var image) ?
                 Backdrops(Field(image, "url")).LastOrDefault() : null;
-            result = new(new(KpId, id.ToString(CultureInfo.InvariantCulture)),
+            verified.Add(new(new(KpId, id.ToString(CultureInfo.InvariantCulture)),
                 Russian(movie.Name) || movie.Name?.All(char.IsDigit) == true ? movie.Name : null,
                 movie.Original, movie.Year, ExpiresUtc: response.ExpiresUtc, ETag: response.ETag,
                 LastModifiedUtc: response.LastModified, Imdb: movie.Imdb, Backdrop: backdrop,
                 Tmdb: TmdbLookup.IsId(movie.Tmdb) ? movie.Tmdb : null)
-            { Pictures = ArtworkLinks.Kinopoisk(response.Data, pk), Aliases = movie.SearchAliases };
+            {
+                Pictures = ArtworkLinks.Kinopoisk(response.Data, pk), Aliases = movie.SearchAliases,
+                RuntimeMinutes = Runtime(response.Data, pk ? "movieLength" : "filmLength")
+            });
         }
-        return result is null ? new NoMatch(Rejection.Conflict) : result;
+        if (verified.Count > 1)
+            return ByDuration(title, verified) is { } winner ? winner
+                : new NoMatch(Rejection.Ambiguous, selected != null ? ids : null, MatchIssue.MultipleCandidates);
+        return verified.Count == 0 ? new NoMatch(Rejection.Conflict) : verified[0];
     }
 
     internal static bool HasMore(JsonElement page, int count) =>

@@ -151,14 +151,21 @@ public sealed partial class LibraryStore
         if (metadata != null)
             new CatalogWriter(transaction, token).Refresh([file.Id], force: file.CachedEmbedded != null);
         // Даже без тегов ffprobe может впервые дать длительность для поиска.
-        if (!file.HasAnalysis && result.Analysis?.Video.DurationMs > 0)
+        var duration = (result.Analysis ?? result.Preview)?.Video.DurationMs;
+        if (!file.HasAnalysis && file.Kind == EntryKind.Video)
         {
             command.CommandText = """
                 UPDATE metadata_inputs SET dirty = 1, generation = generation + 1
                 WHERE dirty = 0 AND title_id IN (
                     SELECT c.title_id FROM catalog_links c JOIN recognition_results r ON r.entry_id = c.entry_id
-                    WHERE c.entry_id = $id AND r.decision = 'MissingYear' AND c.role = 'Movie')
+                    WHERE c.entry_id = $id AND c.role = 'Movie' AND (
+                        (r.decision = 'MissingYear' AND $video IS NOT NULL AND $duration > 0)
+                        OR (namesake_ms IS NOT NULL AND namesake_ms IS NOT $duration)
+                        OR ($duration > 0 AND EXISTS (SELECT 1 FROM metadata_jobs j
+                            WHERE j.title_id = c.title_id AND j.status = 'NoMatch'
+                              AND j.match_issue = 'MultipleCandidates' AND j.duration_ms IS NOT $duration))))
                 """;
+            command.Parameters.AddWithValue("$duration", (object?)duration ?? DBNull.Value);
             command.ExecuteNonQuery();
         }
         token.ThrowIfCancellationRequested();

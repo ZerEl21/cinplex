@@ -57,19 +57,31 @@ internal static class TmdbLookup
         {
             var page = (await get($"3/search/movie?query={Uri.EscapeDataString(name)}&primary_release_year={title.Year}&language=ru-RU")).Data;
             var rows = page.GetProperty("results");
-            if (page.GetProperty("total_pages").GetInt32() > 1)
+            if (page.GetProperty("total_pages").GetInt32() > 1 ||
+                page.TryGetProperty("total_results", out var total) && total.GetInt32() != rows.GetArrayLength())
                 return new NoMatch(Rejection.Incomplete, Issue: MatchIssue.MultipleCandidates);
 
-            // Выдача не показывает все переводы. Не исключаем конкурента только
-            // потому, что его краткое название отличается от локального.
-            MatchedTitle? winner = null;
-            foreach (var row in rows.EnumerateArray())
+            var candidates = rows.EnumerateArray().Where(row => Year(row) is not int year || year == title.Year).ToArray();
+            if (candidates.Length < rows.GetArrayLength())
+                issue = MatchIssue.Year;
+            // На полной странице могут быть десятки частичных совпадений.
+            // Сужаем её только для группы точных оригиналов. Один оригинал
+            // по-прежнему не имеет преимущества перед неизвестным переводом.
+            var narrowed = false;
+            if (candidates.Length > 3 && title.DurationMs > 0)
             {
-                if (Year(row) is int year && year != title.Year)
+                var keys = new[] { title.Name, title.Alternate }.OfType<string>().Select(Key).ToHashSet();
+                bool Original(JsonElement row) => Field(row, "original_title") is { } original && keys.Contains(Key(original));
+                if (candidates.Count(Original) >= 2)
                 {
-                    issue = MatchIssue.Year;
-                    continue;
+                    candidates = candidates.Where(row => Original(row) || Field(row, "original_title") == null ||
+                        Field(row, "title") is { } local && keys.Contains(Key(local))).ToArray();
+                    narrowed = true;
                 }
+            }
+            var matches = new List<MatchedTitle>();
+            foreach (var row in candidates)
+            {
                 var candidate = Field(row, "id");
                 if (!IsId(candidate))
                     throw new JsonException();
@@ -79,20 +91,30 @@ internal static class TmdbLookup
                     return new NoMatch(Rejection.Incomplete, Issue: MatchIssue.MultipleCandidates);
                 switch (await Details(candidate, false))
                 {
-                    case MatchedTitle when winner != null:
+                    case MatchedTitle when matches.Count != 0 && title.DurationMs is not > 0:
                         return new NoMatch(Rejection.Ambiguous, Issue: MatchIssue.MultipleCandidates);
                     case MatchedTitle match:
-                        winner = match;
+                        if (narrowed && (Field(row, "original_title") is not { } expected ||
+                            match.OriginalName == null || Key(expected) != Key(match.OriginalName)))
+                            return new NoMatch(Rejection.Conflict, Issue: MatchIssue.Name);
+                        matches.Add(match);
                         break;
                     case NoMatch { Reason: Rejection.NoMatch, Issue: { } reason }:
+                        if (narrowed)
+                            return new NoMatch(Rejection.Conflict, Issue: reason);
                         issue = reason;
                         break;
                     case var other:
                         return other;
                 }
             }
-            if (winner != null)
-                return winner;
+            if (matches.Count > 1)
+                return ByDuration(title, matches) is { } winner ? winner
+                    : new NoMatch(Rejection.Ambiguous, Issue: MatchIssue.MultipleCandidates);
+            if (narrowed)
+                return new NoMatch(Rejection.Incomplete, Issue: MatchIssue.MultipleCandidates);
+            if (matches.Count == 1)
+                return matches[0];
         }
         return new NoMatch(Issue: issue);
 
@@ -140,7 +162,7 @@ internal static class TmdbLookup
             return new MatchedTitle(new(Source, number!), Russian(local) || local?.All(char.IsDigit) == true ? local : null,
                 original, title.Year, ExpiresUtc: response.ExpiresUtc,
                 ETag: response.ETag, LastModifiedUtc: response.LastModified, Imdb: actualImdb, Tmdb: number)
-            { Aliases = movie.SearchAliases };
+            { Aliases = movie.SearchAliases, RuntimeMinutes = Runtime(data, "runtime") };
         }
     }
 

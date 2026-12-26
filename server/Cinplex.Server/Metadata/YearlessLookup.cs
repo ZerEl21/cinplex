@@ -257,10 +257,10 @@ internal static class YearlessLookup
             ? hit : hit with { Movie = null };
     }
 
-    // Вторая страница допустима только при известном размере выдачи. Если
+    // Следующая страница допустима только при известном размере выдачи. Если
     // между запросами список изменился, одной первой страницы недостаточно.
     internal static async Task<T[]?> ReadPrimaryAsync<T>(string path, JsonElement first,
-        Func<string, Task<MovieResponse>> get, Func<JsonElement, T> read, Func<T, long> id)
+        Func<string, Task<MovieResponse>> get, Func<JsonElement, T> read, Func<T, long> id, int maxPages = 2)
     {
         var rows = first.GetProperty("docs").EnumerateArray().Select(read).ToList();
         var count = rows.Count;
@@ -270,18 +270,24 @@ internal static class YearlessLookup
             return null;
         if (HasMore(first, count))
         {
-            if (!hasTotal || total <= count || total > 500 || count == 0 ||
-                Field(first, "pages") is not (null or "2"))
+            if (!hasTotal || total <= count || total > maxPages * 250 || count == 0)
                 return null;
-            var second = (await get(path + "&page=2")).Data;
-            if (Field(second, "total") != Field(first, "total") || Field(second, "page") is not (null or "2") ||
-                Field(second, "pages") is not (null or "2") ||
-                second.TryGetProperty("hasNext", out var next) && next.ValueKind == JsonValueKind.True)
+            var pages = Field(first, "pages") ?? "2";
+            if (!int.TryParse(pages, out var last) || last < 2 || last > maxPages)
                 return null;
-            var more = second.GetProperty("docs");
-            if (more.GetArrayLength() > 250)
-                return null;
-            rows.AddRange(more.EnumerateArray().Select(read));
+            for (var i = 2; i <= last; i++)
+            {
+                var number = i.ToString(CultureInfo.InvariantCulture);
+                var page = (await get(path + "&page=" + number)).Data;
+                if (Field(page, "total") != Field(first, "total") || (Field(page, "page") ?? number) != number ||
+                    (Field(page, "pages") ?? pages) != pages ||
+                    page.TryGetProperty("hasNext", out var next) && next.ValueKind == JsonValueKind.True && i == last)
+                    return null;
+                var more = page.GetProperty("docs");
+                if (more.GetArrayLength() is 0 or > 250)
+                    return null;
+                rows.AddRange(more.EnumerateArray().Select(read));
+            }
         }
         if (hasTotal && total != rows.Count)
             return null;

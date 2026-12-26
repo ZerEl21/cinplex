@@ -55,7 +55,11 @@ internal sealed partial class MetadataStore
               WHERE p.title_id = j.title_id AND p.kind = 'Title' AND p.season = -1
                 AND p.provider IN ($tmdb, $pk, $ku) AND p.provider <> j.provider
                 AND (
-                    ((p.reason IN ('Conflict', 'Confirmation') OR (p.reason = 'Ambiguous' AND (p.candidates IS NULL OR j.provider = $tmdb)))
+                    ((p.reason IN ('Conflict', 'Confirmation') OR (p.reason = 'Ambiguous'
+                        AND (p.candidates IS NULL OR j.provider = $tmdb)
+                        -- Тёзки у запасного источника не отменяют независимый поиск TMDB.
+                        AND NOT (j.provider = $tmdb AND p.match_issue IS 'MultipleCandidates'
+                            AND EXISTS (SELECT 1 FROM titles t WHERE t.id = j.title_id AND t.kind = 'Movie' AND t.year IS NOT NULL))))
                         AND (j.manual OR NOT EXISTS (SELECT 1 FROM metadata_links k WHERE k.title_id = j.title_id)))
                     OR (p.next_attempt_utc <= $now AND (
                         (p.provider = $tmdb AND $tmdbAvailable > 0) OR
@@ -247,6 +251,11 @@ internal sealed partial class MetadataStore
         Prepare(command, "SELECT fingerprint FROM metadata_inputs WHERE title_id = $id", ("$id", job.Title));
         if (current.Fingerprint != command.ExecuteScalar() as string)
             return false;
+        // Пока шёл запрос, MKV мог впервые получить заголовок или окончательную
+        // длительность. Обычному совпадению без тёзок это не мешает.
+        if (result is MatchedTitle { ByDuration: true } or NoMatch { Issue: MatchIssue.MultipleCandidates } &&
+            current.Query.DurationMs != job.Request.Title.DurationMs)
+            return false;
 
         if (result is ConfirmedMovie confirmed)
         {
@@ -383,6 +392,9 @@ internal sealed partial class MetadataStore
                 && !(match.ExpiresUtc <= now) && !(match.RefreshUtc <= now):
                 if (job.Manual)
                     PrepareReplacement(command, job.Title, match);
+                if (match.ByDuration || job.Manual)
+                    Execute(command, "UPDATE metadata_inputs SET namesake_ms = $duration WHERE title_id = $id",
+                        ("$id", job.Title), ("$duration", match.ByDuration ? current.Query.DurationMs : null));
                 Save(command, job.Title, current.Query.Kind, match, now);
                 if (series != null)
                     SaveSeries(command, job, series, now);
@@ -412,7 +424,10 @@ internal sealed partial class MetadataStore
                     Execute(command, """
                         UPDATE metadata_jobs SET manual = 0, next_attempt_utc = NULL
                         WHERE title_id = $id AND kind = 'Title' AND manual AND provider <> $provider
-                        """, ("$id", job.Title), ("$provider", provider));
+                          AND NOT ($keepRetry AND provider = 'tmdb' AND status = 'Retry')
+                        """, ("$id", job.Title), ("$provider", provider),
+                        ("$keepRetry", miss is { Reason: Rejection.Ambiguous, Issue: MatchIssue.MultipleCandidates }
+                            && current.Query is { Kind: "Movie", Year: not null }));
                 status = "NoMatch";
                 reason = miss.Reason.ToString();
                 next = miss.Reason is Rejection.NoMatch or Rejection.MissingId
@@ -432,11 +447,13 @@ internal sealed partial class MetadataStore
         Execute(command, """
             UPDATE metadata_jobs SET status = $status, reason = $reason, next_attempt_utc = $next,
                 run_id = NULL, failures = $failures, candidates = $candidates, match_issue = $issue,
-                lookup_version = $version, translation = $translation, manual = CASE WHEN $status = 'Retry' THEN manual ELSE 0 END
+                lookup_version = $version, duration_ms = $duration,
+                translation = $translation, manual = CASE WHEN $status = 'Retry' THEN manual ELSE 0 END
             WHERE title_id = $id AND provider = $provider AND run_id = $run
             """, ("$status", status), ("$reason", reason), ("$next", next?.Ticks), ("$failures", failures),
             ("$id", job.Title), ("$provider", provider), ("$run", job.Run),
             ("$issue", (result as NoMatch)?.Issue?.ToString()), ("$version", MovieLookup.LookupVersion),
+            ("$duration", result is NoMatch { Issue: MatchIssue.MultipleCandidates } ? current.Query.DurationMs : null),
             ("$translation", result is MovieTranslation hint ? JsonSerializer.Serialize(hint) : null),
             ("$candidates", result is NoMatch { Candidates: { } candidates } ? JsonSerializer.Serialize(candidates) : null));
         if (job.Manual && result is NoMatch { Reason: Rejection.NoMatch } && provider != TranslationLookup.Source &&

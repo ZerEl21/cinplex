@@ -54,8 +54,47 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
         if (hints.GroupBy(h => h.Provider).Any(g => g.Count() > 1))
             return null;
 
-        return new(new(kind, name, alternate, year, hints),
+        var duration = kind == "Movie" ? MovieDuration(command, title) : null;
+        return new(new(kind, name, alternate, year, hints, duration),
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature))));
+    }
+
+    // У нескольких копий нет «главной». Применяем хронометраж только
+    // при согласии всех действующих вариантов, без дополнений и старых ревизий.
+    private static long? MovieDuration(SqliteCommand command, long title)
+    {
+        Prepare(command, """
+            SELECT r.entry_id, r.playlist, CASE WHEN a.video IS NOT NULL THEN json_extract(a.video, '$.DurationMs')
+                WHEN a.issue = 'Waiting' THEN json_extract(a.preview, '$.Video.DurationMs') END
+
+            """ + LibraryStore.ActiveLinks + """
+            LEFT JOIN video_analysis a ON e.kind = 'Video' AND a.entry_id = e.id AND a.data_revision = e.data_revision
+                AND a.size = e.size AND a.modified_utc = e.modified_utc
+            WHERE c.title_id = $id AND c.role = 'Movie' AND r.present AND r.recognized AND r.asset_id = l.asset_id
+            """, ("$id", title));
+        long? duration = null;
+        var discs = new List<(long Entry, string Playlist)>();
+        using (var rows = command.ExecuteReader())
+        {
+            while (rows.Read())
+            {
+                if (!rows.IsDBNull(1))
+                    discs.Add((rows.GetInt64(0), rows.GetString(1)));
+                else if (rows.IsDBNull(2) || !Agree(rows.GetInt64(2)))
+                    return null;
+            }
+        }
+        foreach (var (entry, number) in discs)
+            if (LibraryStore.ReadDisc(command, entry)?.Main is not { } main ||
+                main.Number != number || !Agree((main.Duration + 22) / 45))
+                return null;
+        return duration;
+
+        bool Agree(long value)
+        {
+            duration ??= value;
+            return value > 0 && duration == value;
+        }
     }
 
     private static Input? ReadYearless(SqliteCommand command, long title, string signature)
@@ -163,8 +202,11 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
                 Execute(command, "DELETE FROM metadata_jobs WHERE title_id = $id AND kind = 'Title'", ("$id", id));
             var input = ReadInput(command, id);
             Prepare(command, """
-                SELECT fingerprint IS NOT $hash OR rules_version IS NOT $rules FROM metadata_inputs WHERE title_id = $id
-                """, ("$hash", input?.Fingerprint), ("$rules", RulesVersion), ("$id", id));
+                SELECT fingerprint IS NOT $hash OR rules_version IS NOT $rules
+                    OR (namesake_ms IS NOT NULL AND namesake_ms IS NOT $duration)
+                FROM metadata_inputs WHERE title_id = $id
+                """, ("$hash", input?.Fingerprint), ("$rules", RulesVersion), ("$id", id),
+                ("$duration", input?.Query.DurationMs));
             if (input != null && command.ExecuteScalar() is 1L)
             {
                 // Новое основание отменяет в том числе отрицательные результаты
@@ -172,6 +214,7 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
                 Execute(command, """
                     DELETE FROM metadata_links WHERE title_id = $id;
                     DELETE FROM metadata_jobs WHERE title_id = $id;
+                    UPDATE metadata_inputs SET namesake_ms = NULL WHERE title_id = $id;
                     """, ("$id", id));
             }
             Execute(command, """
@@ -183,6 +226,16 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
                 """, ("$id", id), ("$active", input != null), ("$hash", input?.Fingerprint), ("$rules", RulesVersion));
             if (input == null)
                 continue;
+            if (input.Query is { Kind: "Movie", Year: not null, DurationMs: > 0 })
+            {
+                Execute(command, """
+                    UPDATE metadata_jobs SET status = 'Pending', reason = NULL, match_issue = NULL,
+                        candidates = NULL, next_attempt_utc = 0
+                    WHERE title_id = $id AND kind = 'Title' AND status = 'NoMatch'
+                      AND match_issue = 'MultipleCandidates' AND duration_ms IS NOT $duration
+                      AND NOT EXISTS (SELECT 1 FROM metadata_links WHERE title_id = $id)
+                    """, ("$id", id), ("$duration", input.Query.DurationMs));
+            }
             if (movies != null && input.Query.Kind == "Series")
             {
                 var files = ReadFiles(command, id);

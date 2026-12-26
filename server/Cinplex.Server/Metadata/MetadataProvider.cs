@@ -28,6 +28,9 @@ internal sealed record MatchedTitle(ExternalId Id, string? Name, string? Origina
     string? Backdrop = null, string? Tmdb = null) : MetadataResult
 {
     internal ArtworkCandidate[]? Pictures { get; init; }
+    // Только для локального сравнения тёзок в одной попытке.
+    internal int? RuntimeMinutes { get; init; }
+    internal bool ByDuration { get; init; }
     // Дополнительные названия проверенного объекта живут ровно столько же,
     // сколько его снимок. Не участвуют в повторном сопоставлении.
     internal string? Aliases { get; init; }
