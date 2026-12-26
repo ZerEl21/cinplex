@@ -51,7 +51,7 @@ private class DoviMetadata(layer: Dv7Layer) : RpuConverter {
 // MatroskaExtractor заменяет длину NAL на 00 00 00 01. Также возможен короткий префикс.
 // Побайтовый доступ к прямому буферу MediaCodec дорог на Android. Читаем блоками,
 // оставляя три байта перекрытия для префикса, разрезанного границей блока.
-private class NalSearch(size: Int) {
+internal class NalSearch(size: Int) {
     private val bytes = ByteArray(size)
     private var offset = 0
     private var loaded = 0

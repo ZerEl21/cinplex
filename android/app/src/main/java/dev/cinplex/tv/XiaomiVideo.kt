@@ -34,7 +34,8 @@ internal fun videoPlayerBuilder(
     audio: AudioSettings
 ): ExoPlayer.Builder {
     val xiaomi = isXiaomiBox()
-    if (video.name.endsWith(".mkv", true) && (xiaomi || video.analysis?.dolbyVision == true)) {
+    val info = video.analysis
+    if (video.name.endsWith(".mkv", true) && (xiaomi || info?.dolbyVision == true || info?.hdr10Plus == true)) {
         return ExoPlayer.Builder(context, MovieRenderers(context, xiaomi, video.analysis, hdr, audio))
     }
     return ExoPlayer.Builder(context, AudioRenderers(context, audio, hdr.journal))
@@ -91,6 +92,8 @@ private class HdrRenderer(
     private var applied = 0
     private var options: HdrOptions? = null
     private var plusDecoder: String? = null
+    private var hevcStream: HdrStream? = null
+    private val hdr10Filter by lazy(LazyThreadSafetyMode.NONE) { Hdr10Filter() }
     private val layer = analysis?.confirmedDv7
     private val converter by lazy(LazyThreadSafetyMode.NONE) { layer?.let { Dv7Converter.create(it) } }
     private var target: Format? = null
@@ -121,7 +124,11 @@ private class HdrRenderer(
         plusDecoder = null
         target = null
         val defaults = super.getDecoderInfos(selector, format, requiresSecureDecoder)
-        if (analysis?.dolbyVision != true && format.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION) return defaults
+        val plainHevc = format.sampleMimeType == MimeTypes.VIDEO_H265 && analysis?.hdr10Plus == true &&
+            !analysis.dolbyVision
+        if (!plainHevc && analysis?.dolbyVision != true && format.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION) {
+            return defaults
+        }
         val types = context.hdrTypes()
         val request = hdr.request
         val journal = hdr.journal
@@ -134,14 +141,16 @@ private class HdrRenderer(
             return candidates
         }
         if (requiresSecureDecoder || format.drmInitData != null) return result("protected", defaults)
-        if (format.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION) return result("notDvTrack", defaults)
         val profile = when {
+            plainHevc -> null
+            format.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION -> return result("notDvTrack", defaults)
             format.codecs?.startsWith("dvhe.07.") == true -> 7
             format.codecs?.startsWith("dvhe.08.") == true -> 8
             else -> return result("otherProfile", defaults)
         }
-        if (Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION !in types) return result("noDvDisplay", defaults)
-        val hardware = if (profile == 7) selector.dvHardware() else emptyList()
+        val dvDisplay = Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in types
+        if (!dvDisplay && analysis?.hdr10Plus != true) return result("noDvDisplay", defaults)
+        val hardware = if (profile == 7 && dvDisplay) selector.dvHardware() else emptyList()
         val tested = if (xiaomi) hardware.firstOrNull { it.name == XIAOMI_DV7 } else null
         // Сохраняем проверенный путь Xiaomi и до завершения анализа файла.
         val auto = when {
@@ -158,13 +167,14 @@ private class HdrRenderer(
         ) {
             return result("trackMismatch", auto)
         }
-        val hevc = MediaCodecUtil.getAlternativeDecoderInfosFilteredByFormatSupport(
-            context,
-            selector,
-            format,
-            false,
-            false
-        ).filter { it.mimeType == MimeTypes.VIDEO_H265 && it.hardwareAccelerated }
+        val hevc = if (plainHevc) {
+            defaults.filter {
+                it.mimeType == MimeTypes.VIDEO_H265 && it.hardwareAccelerated && it.isFormatSupported(context, format)
+            }
+        } else {
+            MediaCodecUtil.getAlternativeDecoderInfosFilteredByFormatSupport(context, selector, format, false, false)
+                .filter { it.mimeType == MimeTypes.VIDEO_H265 && it.hardwareAccelerated }
+        }
         if (hevc.isEmpty()) return result("noHevcBase", auto)
         val plusDisplay = Build.VERSION.SDK_INT >= 29 && Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS in types
         val plus = if (Build.VERSION.SDK_INT >= 29 && info.hdr10Plus && plusDisplay) {
@@ -181,9 +191,14 @@ private class HdrRenderer(
             plus != null
         ) ?: return result("baseMismatch", auto)
         plusDecoder = plus?.name
-        val baseDecoder = plus ?: hevc.first()
+        val baseDecoder = if (request.mode == HdrMode.HDR10) hevc.first() else plus ?: hevc.first()
+        val hevcOnly = HdrOptions(base, null)
+        if (plainHevc || !dvDisplay) {
+            options = hevcOnly
+            return result(if (plainHevc) "hevc" else "noDvDisplay", if (plus == null) defaults else listOf(baseDecoder))
+        }
         if (layer != null && request.forceBase) {
-            options = HdrOptions(base, null)
+            options = hevcOnly
             return result("videoError", listOf(baseDecoder))
         }
         if (layer != null && hdr.dv7.convert(layer)) {
@@ -196,7 +211,7 @@ private class HdrRenderer(
             }
             val allowed = compatible.isNotEmpty() && converter != null
             options = HdrOptions(base, DvPath.COMPATIBLE.takeIf { allowed })
-            if (request.mode == base) return result("manualBase", listOf(baseDecoder))
+            if (hevcOnly.manualBase(request.mode)) return result("manualBase", listOf(baseDecoder))
             if (compatible.isEmpty()) return result("noP8Decoder", listOf(baseDecoder))
             if (!allowed) return result("noFilter", listOf(baseDecoder))
             target = output
@@ -217,7 +232,7 @@ private class HdrRenderer(
                 else -> DvPath.ORIGINAL
             }
             options = HdrOptions(base, path)
-            if (request.mode == base) return result("manualBase", listOf(baseDecoder))
+            if (hevcOnly.manualBase(request.mode)) return result("manualBase", listOf(baseDecoder))
             if (codecs.isEmpty()) return result("noDv7Candidate", listOf(baseDecoder))
             val first = codecs.first().name
             val priority = when {
@@ -233,11 +248,15 @@ private class HdrRenderer(
         val dv = tested ?: defaults.firstOrNull {
             it.mimeType == MimeTypes.VIDEO_DOLBY_VISION && it.hardwareAccelerated &&
                 it.isFormatSupported(context, format)
-        } ?: return result("noSupportedDecoder", auto)
+        } ?: run {
+            if (plus == null) return result("noSupportedDecoder", auto)
+            options = hevcOnly
+            return result("noSupportedDecoder", listOf(baseDecoder))
+        }
         val choices = HdrOptions(base)
         options = choices
-        val decoder = if (choices.resolve(request.mode) == base) baseDecoder else dv
-        return result("standard", listOf(decoder) + auto.filterNot { it.name == decoder.name })
+        if (choices.resolve(request.mode) != HdrMode.DV) return result("manualBase", listOf(baseDecoder))
+        return result("standard", listOf(dv) + auto.filterNot { it.name == dv.name })
     }
 
     override fun getMediaCodecConfiguration(
@@ -246,7 +265,12 @@ private class HdrRenderer(
         crypto: MediaCrypto?,
         codecOperatingRate: Float
     ): MediaCodecAdapter.Configuration {
-        // Не менять формат в очереди Media3. В случае запасного HEVC ему нужен оригинал.
+        // Определяем режим для конкретной попытки, включая запасной HEVC после отказа DV.
+        hevcStream = if (codecInfo.mimeType == MimeTypes.VIDEO_H265) {
+            options?.hevcStream(hdr.request.mode, analysis?.hdr10Plus == true, codecInfo.name == plusDecoder)
+        } else {
+            null
+        }
         val output = target?.takeIf { codecInfo.mimeType == MimeTypes.VIDEO_DOLBY_VISION }
         if (analysis?.dolbyVision == true) {
             val profile = when {
@@ -256,7 +280,12 @@ private class HdrRenderer(
             }
             hdr.journal?.dv("Attempt", "decoder" to codecInfo.name, "dv" to profile)
         }
-        return super.getMediaCodecConfiguration(codecInfo, output ?: format, crypto, codecOperatingRate)
+        val input = if (hevcStream?.stripPlus == true) {
+            format.buildUpon().setInitializationData(hdr10Filter.configuration(format.initializationData)).build()
+        } else {
+            output ?: format
+        }
+        return super.getMediaCodecConfiguration(codecInfo, input, crypto, codecOperatingRate)
     }
 
     override fun onCodecError(codecError: Exception) {
@@ -272,18 +301,23 @@ private class HdrRenderer(
     }
 
     override fun onQueueInputBuffer(buffer: DecoderInputBuffer) {
-        if (converting) {
+        if (converting || hevcStream?.stripPlus == true) {
             val data = buffer.data
             val ok = try {
-                !buffer.isEncrypted && data != null && converter?.convert(data) == true
+                when {
+                    buffer.isEncrypted || data == null -> false
+                    converting -> converter?.convert(data) == true
+                    else -> hdr10Filter.strip(data)
+                }
             } catch (_: LinkageError) {
                 false
             } catch (_: RuntimeException) {
                 false
             }
             if (!ok) {
+                val reason = if (converting) "Ошибка преобразования Dolby Vision 7" else "Ошибка фильтра HDR10+"
                 throw createRendererException(
-                    IllegalStateException("Ошибка преобразования Dolby Vision 7"),
+                    IllegalStateException(reason),
                     codecInputFormat,
                     PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
                 )
@@ -311,10 +345,8 @@ private class HdrRenderer(
                 }
                 HdrStream(HdrMode.DV, path)
             }
-            MimeTypes.VIDEO_H265 -> when {
-                name == plusDecoder -> HdrStream(HdrMode.HDR10_PLUS)
-                options != null || analysis?.hdr10 == true && analysis.dolbyVision -> HdrStream(HdrMode.HDR10)
-                else -> null
+            MimeTypes.VIDEO_H265 -> hevcStream ?: HdrStream(HdrMode.HDR10).takeIf {
+                analysis?.hdr10 == true && analysis.dolbyVision
             }
             else -> null
         }

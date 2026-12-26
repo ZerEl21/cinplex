@@ -80,16 +80,82 @@ class HdrModesTest {
     }
 
     @Test
-    fun oneHevcRouteEvenWithDynamicMetadata() {
+    fun offerStaticHdr10AlongsideSupportedHdr10Plus() {
         val plus = movie.copy(hdr10Plus = true)
         assertEquals(HdrMode.HDR10, movie.baseMode(7, true, true, true))
         assertEquals(HdrMode.HDR10_PLUS, plus.baseMode(7, true, true, true))
         assertEquals(HdrMode.HDR10, plus.baseMode(7, true, false, true))
-        assertNull(plus.baseMode(7, true, true, false))
+        assertEquals(HdrMode.HDR10, plus.baseMode(7, true, true, false))
+        assertNull(plus.baseMode(7, false, true, true))
+        assertNull(plus.copy(dvSeparate = true).baseMode(7, true, true, true))
+        assertNull(plus.copy(codec = "AV1").baseMode(7, true, true, true))
+        val hybrid = HdrOptions(HdrMode.HDR10_PLUS)
         assertEquals(
-            listOf(HdrMode.AUTO, HdrMode.DV, HdrMode.HDR10_PLUS),
-            HdrOptions(HdrMode.HDR10_PLUS).modes
+            listOf(HdrMode.AUTO, HdrMode.DV, HdrMode.HDR10_PLUS, HdrMode.HDR10),
+            hybrid.modes
         )
+        assertEquals(listOf(HdrMode.AUTO, HdrMode.DV, HdrMode.HDR10), options.modes)
+        assertEquals(HdrMode.DV, hybrid.resolve(HdrMode.AUTO))
+        for (manual in hybrid.modes.drop(1)) assertEquals(manual, hybrid.resolve(HdrMode.stored(manual.name)))
+    }
+
+    @Test
+    fun hevcOnlyOrUnavailableDvStillAllowsSwitchingToStaticHdr10() {
+        val hevc = movie.copy(dolbyVision = false, dvProfile = null, hdr10Plus = true)
+        assertEquals(HdrMode.HDR10_PLUS, hevc.baseMode(null, true, true, true))
+        assertEquals(HdrMode.HDR10, hevc.baseMode(null, true, false, true))
+        assertNull(hevc.copy(hdr10Plus = false).baseMode(null, true, true, true))
+        assertNull(movie.copy(hdr10Plus = true).baseMode(null, true, true, true))
+        val choices = HdrOptions(HdrMode.HDR10_PLUS, null)
+        assertEquals(listOf(HdrMode.AUTO, HdrMode.HDR10_PLUS, HdrMode.HDR10), choices.modes)
+        assertEquals("HDR10+", choices.autoLabel)
+        assertEquals(HdrMode.HDR10_PLUS, choices.resolve(HdrMode.AUTO))
+        assertEquals(HdrMode.HDR10_PLUS, choices.resolve(HdrMode.DV))
+        assertEquals(HdrTransition.KEEP, choices.transition(HdrMode.AUTO, HdrMode.HDR10_PLUS, false))
+        assertEquals(HdrTransition.RESET_DECODER, choices.transition(HdrMode.AUTO, HdrMode.HDR10, false))
+    }
+
+    @Test
+    fun sameHevcDecoderDistinguishesOriginalAndFilteredStreamOnSwitchAndRollback() {
+        for (path in DvPath.entries + null) {
+            val choices = HdrOptions(HdrMode.HDR10_PLUS, path)
+            val plus = choices.hevcStream(HdrMode.HDR10_PLUS, hasPlus = true, plusDecoder = true)
+            val plain = choices.hevcStream(HdrMode.HDR10, hasPlus = true, plusDecoder = true)
+            assertEquals("HDR10+", plus.badge)
+            assertFalse(plus.stripPlus)
+            assertEquals("HDR10", plain.badge)
+            assertTrue(plain.stripPlus)
+            assertEquals(plus, choices.hevcStream(HdrMode.AUTO, true, true))
+            assertEquals(plain, choices.hevcStream(HdrMode.HDR10, true, false))
+            assertEquals(HdrTransition.RESET_DECODER, choices.transition(plain.mode, plus.mode, false))
+            assertEquals(HdrTransition.RESET_OUTPUT, choices.transition(plus.mode, plain.mode, true))
+            val toStatic = change.copy(previous = plus.mode)
+            assertFalse(toStatic.confirmed(choices, plus.mode, true, true))
+            assertTrue(toStatic.confirmed(choices, plain.mode, true, true))
+            val retry = requireNotNull(toStatic.retry(10_000))
+            assertFalse(retry.confirmed(choices, plain.mode, true, true))
+            assertTrue(retry.confirmed(choices, plus.mode, true, true))
+        }
+        assertFalse(options.hevcStream(HdrMode.HDR10, false, false).stripPlus)
+    }
+
+    @Test
+    fun restoreOriginalPlusOnceOnFilterFailureAndKeepManualStaticOnDvFailure() {
+        val hybrid = HdrOptions(HdrMode.HDR10_PLUS)
+        val static = hybrid.hevcStream(HdrMode.HDR10, true, true)
+        val plus = hybrid.hevcStream(HdrMode.HDR10_PLUS, true, true)
+        assertTrue(hybrid.canRecoverBase(static, null, false))
+        assertFalse(hybrid.canRecoverBase(static, change, false))
+        assertFalse(hybrid.canRecoverBase(plus, null, false))
+        assertFalse(options.canRecoverBase(static, null, false))
+        assertFalse(options.hevcStream(HdrMode.AUTO, true, false).stripPlus)
+        val dv = HdrStream(HdrMode.DV, DvPath.COMPATIBLE)
+        val toDv = change.copy(choice = HdrMode.DV, previous = HdrMode.HDR10)
+        assertTrue(hybrid.canRecoverBase(dv, null, true))
+        assertFalse(hybrid.canRecoverBase(dv, toDv, true))
+        val retry = requireNotNull(toDv.retry(1_500))
+        assertFalse(hybrid.canRecoverBase(static, retry, true))
+        assertTrue(retry.confirmed(hybrid, HdrMode.HDR10, true, true))
     }
 
     @Test

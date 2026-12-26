@@ -11,18 +11,20 @@ internal enum class HdrMode(val title: String) {
     }
 }
 
-// У одной дорожки два способа декодирования. HEVC отдаёт и статические,
-// и встроенные динамические метаданные. Раздельного выключателя HDR10+ нет.
+// Лучший режим базы HEVC. У обычной дорожки HEVC нет профиля DV.
 internal fun Analysis.baseMode(
-    profile: Int,
+    profile: Int?,
     hdr10Display: Boolean,
     plusDisplay: Boolean,
     plusDecoder: Boolean
 ): HdrMode? {
-    if (dvSeparate) return null
-    if (!dolbyVision || dvProfile != profile || profile !in 7..8 || !hdr10 || !pq || !hdr10Display) return null
-    if (!hdr10Plus || !plusDisplay) return HdrMode.HDR10
-    return if (plusDecoder) HdrMode.HDR10_PLUS else null
+    if (dvSeparate || !hdr10 || !pq || !hdr10Display || (codec != null && codec != "HEVC")) return null
+    if (profile == null) {
+        if (dolbyVision || dvProfile != null || !hdr10Plus) return null
+    } else if (!dolbyVision || dvProfile != profile || profile !in 7..8) {
+        return null
+    }
+    return if (hdr10Plus && plusDisplay && plusDecoder) HdrMode.HDR10_PLUS else HdrMode.HDR10
 }
 
 // Вид входного потока и ожидаемый HDR могут различаться. HDMI приложение не измеряет.
@@ -32,13 +34,23 @@ internal enum class DvPath(val badge: String, val description: String) {
     XIAOMI_FEL("HDR10", "Dolby Vision 7 FEL · оригинал")
 }
 
-internal data class HdrStream(val mode: HdrMode, val dv: DvPath? = null) {
+internal data class HdrStream(val mode: HdrMode, val dv: DvPath? = null, val stripPlus: Boolean = false) {
     val badge get() = dv?.badge ?: mode.title
-    val description get() = dv?.description ?: "HEVC · базовый слой ${mode.title}"
+    val description get() = dv?.description ?: if (stripPlus) {
+        "HEVC · HDR10 без метаданных HDR10+"
+    } else {
+        "HEVC · базовый слой ${mode.title}"
+    }
 }
 
 internal data class HdrOptions(val base: HdrMode, val dv: DvPath? = DvPath.ORIGINAL) {
-    val modes = if (dv == null) emptyList() else listOf(HdrMode.AUTO, HdrMode.DV, base)
+    val modes = buildList {
+        if (dv == null && base == HdrMode.HDR10) return@buildList
+        add(HdrMode.AUTO)
+        if (dv != null) add(HdrMode.DV)
+        if (base == HdrMode.HDR10_PLUS) add(HdrMode.HDR10_PLUS)
+        add(HdrMode.HDR10)
+    }
     val autoLabel get() = when (dv) {
         DvPath.COMPATIBLE -> "Dolby Vision 8.1 · совместимость"
         DvPath.XIAOMI_FEL -> "Dolby Vision 7 · оригинал"
@@ -46,7 +58,30 @@ internal data class HdrOptions(val base: HdrMode, val dv: DvPath? = DvPath.ORIGI
         null -> base.title
     }
 
-    fun resolve(mode: HdrMode) = if (mode == base || dv == null) base else HdrMode.DV
+    fun manualBase(mode: HdrMode) = mode == HdrMode.HDR10 || mode == base
+
+    fun resolve(mode: HdrMode) = when {
+        manualBase(mode) -> mode
+        dv != null -> HdrMode.DV
+        else -> base
+    }
+
+    // Декодер может быть одним и тем же. Учитываем и явный выбор, и откат с DV.
+    fun hevcStream(choice: HdrMode, hasPlus: Boolean, plusDecoder: Boolean): HdrStream {
+        val plus = base == HdrMode.HDR10_PLUS && plusDecoder && choice != HdrMode.HDR10
+        if (plus) return HdrStream(HdrMode.HDR10_PLUS)
+        // Если HDR10+ не поддерживается, обычное автоматическое воспроизведение
+        // не требует прохода по каждому кадру. Явный HDR10 всегда исключает HDR10+.
+        return HdrStream(HdrMode.HDR10, stripPlus = hasPlus && choice == HdrMode.HDR10)
+    }
+
+    fun canRecoverBase(stream: HdrStream?, attempt: HdrChange?, dv7: Boolean): Boolean = when {
+        attempt?.rollback == true -> false
+        // Повреждённый SEI после запуска с сохранённым HDR10. Можно вернуть исходный поток.
+        stream?.stripPlus == true -> attempt == null && base == HdrMode.HDR10_PLUS
+        // При ручном переходе с HDR10 на DV7 обычный откат вернёт именно HDR10, даже при наличии HDR10+.
+        else -> dv7 && stream?.dv != null && attempt?.previous != HdrMode.HDR10
+    }
 
     fun transition(choice: HdrMode, current: HdrMode?, xiaomi: Boolean): HdrTransition = when {
         resolve(choice) == current -> HdrTransition.KEEP

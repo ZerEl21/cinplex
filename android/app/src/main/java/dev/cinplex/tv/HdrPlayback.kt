@@ -31,6 +31,7 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
     var options by mutableStateOf<HdrOptions?>(null)
         private set
     val dv7 = Dv7Settings.read(context)
+    private val sourceDv = video.analysis?.dolbyVision == true
     private val layer = video.analysis?.confirmedDv7
     private var stream by mutableStateOf<HdrStream?>(null)
     val displayed get() = stream.takeIf { frame && !unconfirmed }
@@ -97,18 +98,17 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
         val mode = input?.mode
         journal?.event("hdr", "mode" to mode?.name, "type" to input?.dv?.toString(), "decoder" to decoder)
         options = choices
-        if (!unconfirmed && choices != null && choices.dv == null && selected != choices.base) {
-            notice = fallbackNotice(choices.base)
-        } else if (!unconfirmed && choices != null && selected !in choices.modes) {
-            selected = HdrMode.AUTO
-        }
-        if (!unconfirmed && choices != null && choices.resolve(selected) != mode) {
-            notice = if (mode == choices.base) {
-                fallbackNotice(mode)
-            } else {
-                "Выбранный режим недоступен. Используется ${mode?.title}"
+        if (!unconfirmed && choices != null) {
+            if (selected !in choices.modes && !choices.manualBase(selected)) selected = HdrMode.AUTO
+            if (sourceDv && mode == choices.base && !choices.manualBase(selected)) {
+                notice = fallbackNotice(mode)
+                // После отказа DV оба варианта HEVC по-прежнему доступны.
+                options = choices.copy(dv = null)
+                selected = HdrMode.AUTO
+            } else if (choices.resolve(selected) != mode) {
+                notice = "Выбранный режим недоступен. Используется ${mode?.title}"
+                options = null
             }
-            options = null
         }
         if (input != null) {
             journal?.dv(
@@ -116,7 +116,7 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
                 "mode" to input.mode.name,
                 "decoder" to decoder,
                 "output" to input.dv?.name,
-                "code" to if (options?.dv != null) "switch" else "single"
+                "code" to if (modes.isNotEmpty()) "switch" else "single"
             )
         }
         if (mode != null || pending) Log.i("CinplexHdr", "#$id decoder=$decoder mode=$mode path=${input?.dv}")
@@ -212,9 +212,8 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
         val attempt = change
         if (attempt == null && !videoError) return
         val now = SystemClock.elapsedRealtime()
-        // Отказы инициализации обрабатывает очередь Media3. Если уже работающий
-        // декодер P7 или фильтр отказал, один раз восстанавливаем базу без смены настроек.
-        if (videoError && layer != null && stream?.dv != null && choices != null && attempt?.rollback != true) {
+        // Возвращаемся к базе один раз без перезаписи предпочтения.
+        if (videoError && choices != null && choices.canRecoverBase(stream, attempt, layer != null)) {
             val fallback = HdrChange(
                 choices.base,
                 selected,
@@ -222,7 +221,7 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
                 now,
                 resetOutput = isXiaomiBox(),
                 rollback = true,
-                forceBase = true
+                forceBase = stream?.dv != null
             )
             journal?.dv("Fallback", "code" to error.errorCodeName, "mode" to choices.base.name)
             switch(fallback, player, metrics)
@@ -244,7 +243,9 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
         if (error == null && mode != null && choices != null && attempt.confirmed(choices, mode, frame, ready)) {
             if (attempt.forceBase) {
                 notice = fallbackNotice(mode)
+                selected = HdrMode.AUTO
             } else if (attempt.rollback) {
+                selected = attempt.choice
                 notice = "Не удалось переключить. Восстановлен ${mode.title}"
             } else {
                 save(attempt.choice)
