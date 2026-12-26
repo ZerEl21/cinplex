@@ -3,6 +3,7 @@ package dev.cinplex.tv
 import android.content.Context
 import android.media.MediaFormat
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -22,8 +23,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import java.nio.ByteBuffer
 
 internal enum class AudioMode(val title: String) {
     DECODE("Декодирование"),
@@ -81,15 +84,27 @@ internal data class AudioSettings(val mode: AudioMode, val channels: DecodeChann
 // Ограничение относится к выходу рендерера. Сжатые дорожки остаются доступны
 // для декодирования через MediaCodec. В сквозном режиме возможности определяет Media3.
 @OptIn(UnstableApi::class)
-internal open class AudioRenderers(context: Context, private val audio: AudioSettings) :
-    DefaultRenderersFactory(context) {
-    protected val mode get() = audio.mode
+internal open class AudioRenderers(
+    context: Context,
+    private val audio: AudioSettings,
+    private val journal: ReportJournal?
+) : DefaultRenderersFactory(context) {
+    private val mode get() = audio.mode
 
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioOutputPlaybackParams: Boolean
     ): AudioSink? {
+        if (mode == AudioMode.PASSTHROUGH) {
+            val provider = AudioTrackAudioOutputProvider.Builder(context).build()
+            val direct = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                .setAudioOutputProvider(provider)
+                .build()
+            return Ac3AudioSink(direct, provider, journal)
+        }
         val mixer = if (audio.stereo) ChannelMixingAudioProcessor() else null
         val sink = if (mixer != null) {
             DefaultAudioSink.Builder(context)
@@ -99,7 +114,6 @@ internal open class AudioRenderers(context: Context, private val audio: AudioSet
         } else {
             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams) ?: return null
         }
-        if (mode == AudioMode.PASSTHROUGH) return sink
         return object : ForwardingAudioSink(sink) {
             override fun configure(config: AudioSink.AudioSinkConfig) {
                 if (mixer != null) {
@@ -195,4 +209,40 @@ internal fun audioStatus(mode: AudioMode, encoded: String?, channels: Int, sampl
         else -> "PCM"
     }
     return "В Android — $format, $channels кан., $sampleRate Гц"
+}
+
+@OptIn(UnstableApi::class)
+private class Ac3AudioSink(
+    sink: AudioSink,
+    private val provider: AudioTrackAudioOutputProvider,
+    private val journal: ReportJournal?
+) : ForwardingAudioSink(sink) {
+    private val restart = Ac3Restart()
+
+    override fun configure(config: AudioSink.AudioSinkConfig) {
+        super.configure(config)
+        restart.configure(config.format.sampleMimeType)
+    }
+
+    override fun flush() {
+        super.flush()
+        restart.flush(SystemClock.elapsedRealtime())
+    }
+
+    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        if (restart.pending) {
+            val now = SystemClock.elapsedRealtime()
+            val releasing = provider.hasPendingReleases()
+            if (restart.shouldWait(now, releasing)) return false
+            journal?.event(
+                "audioOutput",
+                "type" to "ac3Restart",
+                "output" to "AC-3",
+                "elapsedMs" to now - restart.flushedAt,
+                "pending" to releasing
+            )
+            Log.i("CinplexSeek", "AC3 first buffer after flush ms=${now - restart.flushedAt}")
+        }
+        return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+    }
 }

@@ -1,5 +1,6 @@
 package dev.cinplex.tv
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.media.MediaCodecInfo.CodecProfileLevel
 import androidx.annotation.OptIn
@@ -47,12 +48,17 @@ internal data class Dv7Settings(val fel: Boolean = true, val mel: Boolean = fals
 internal const val XIAOMI_DV7 = "c2.amlogic.dolby-vision.dav1.decoder"
 
 internal data class DvDecoder(val name: String, val profiles: Set<Int>) {
+    // На API 26 сравниваем только числа из списка устройства. Компилятор
+    // подставляет 256 без обращения к полю Android, добавленному в API 27.
+    @get:SuppressLint("InlinedApi")
+    val profile8 get() = CodecProfileLevel.DolbyVisionProfileDvheSt in profiles
+
     // У некоторых прошивок список пуст или неполон. У проверенной Xiaomi
     // для HEVC P7 работает именно dav1. По одному имени кодек не классифицируем.
     fun rank(xiaomi: Boolean): Int? = when {
         xiaomi && name == XIAOMI_DV7 -> 0
         CodecProfileLevel.DolbyVisionProfileDvheDtb in profiles -> 1
-        CodecProfileLevel.DolbyVisionProfileDvheSt in profiles -> 2
+        profile8 -> 2
         profiles.isEmpty() -> 3
         CodecProfileLevel.DolbyVisionProfileDvheDtr in profiles ||
             CodecProfileLevel.DolbyVisionProfileDvheStn in profiles -> 4
@@ -66,16 +72,22 @@ internal fun dv7Order(
     decoders: List<DvDecoder>,
     xiaomi: Boolean,
     preferred: String? = null,
-    supported: Set<String> = emptySet()
+    supported: Set<String> = emptySet(),
+    layer: Dv7Layer? = null
 ): List<String> = decoders.mapNotNull { decoder ->
     val rank = decoder.rank(xiaomi) ?: return@mapNotNull null
-    decoder.name to when {
-        decoder.name == preferred -> -1
+    val priority = when {
         rank == 0 -> 0
         decoder.name in supported -> 1
         else -> rank + 1
     }
-}.sortedBy { it.second }.map { it.first }.distinct()
+    decoder to priority
+}.sortedWith(
+    // Некоторые декодеры P8 принимают и исходный MEL. Не меняем профиль дорожки.
+    compareByDescending<Pair<DvDecoder, Int>> { it.first.name == preferred }
+        .thenByDescending { layer == Dv7Layer.MEL && it.first.profile8 }
+        .thenBy { it.second }
+).map { it.first.name }.distinct()
 
 @OptIn(UnstableApi::class)
 internal fun MediaCodecSelector.dvHardware(): List<MediaCodecInfo> = try {

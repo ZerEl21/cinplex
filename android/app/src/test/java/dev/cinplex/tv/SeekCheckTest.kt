@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SeekCheckTest {
-    private val seek = SeekCheck(148_579)
+    private var seek = SeekCheck(148_579)
 
     private fun playing(now: Long, position: Long) = seek.sample(
         now,
@@ -43,6 +43,7 @@ class SeekCheckTest {
         assertEquals(Action.WAIT, buffering(100))
         assertEquals(Action.WAIT, buffering(2099))
         assertEquals(Action.RECOVER, buffering(2100))
+        seek = seek.retry()
         assertEquals(Action.WAIT, buffering(2200))
         assertEquals(Action.STALLED, buffering(4200))
         assertEquals(Action.STALLED, buffering(9000))
@@ -92,6 +93,64 @@ class SeekCheckTest {
         assertEquals(Action.WAIT, playing(100, 9000))
         assertEquals(Action.WAIT, playing(800, 9000))
         assertEquals(Action.CONFIRM, playing(1200, 9400))
+    }
+
+    @Test
+    fun readyWithAClockJumpAndFrozenPositionRetriesOriginalTargetOnce() {
+        fun sample(now: Long, position: Long, buffer: Long = 16_000) =
+            seek.sample(now, position, true, true, false, false, buffer, watchReady = true)
+        // Короткое попадание в буфер, скачок часов и обе дорожки готовы.
+        assertEquals(Action.WAIT, sample(180, 149_300, 5400))
+        assertEquals(Action.WAIT, sample(770, 150_400, 6600))
+        assertEquals(Action.WAIT, sample(1770, 150_400, 11_000))
+        assertEquals(1000L, seek.stoppedMs)
+        assertEquals(Action.WAIT, sample(2769, 150_400))
+        assertEquals(Action.RECOVER, sample(2770, 150_400))
+        assertEquals(148_579L, seek.retryPosition(150_400))
+        seek = seek.retry()
+        assertEquals(Action.WAIT, sample(3200, 148_579))
+        assertEquals(Action.STALLED, sample(5200, 148_579))
+        assertEquals(Action.STALLED, sample(7800, 148_579))
+        assertEquals(Action.CONFIRM, sample(8150, 148_929))
+    }
+
+    @Test
+    fun readyWatchRequiresFrameUninterruptedPlayAndEnoughData() {
+        fun sample(now: Long, frame: Boolean = true, playing: Boolean = true, buffer: Long = 3000) =
+            seek.sample(now, 148_579, true, playing, false, false, buffer, watchReady = frame)
+        assertEquals(Action.WAIT, sample(0))
+        assertEquals(Action.WAIT, sample(2100, frame = false))
+        assertEquals(Action.WAIT, sample(5100))
+        assertEquals(Action.WAIT, sample(8100, buffer = 2999))
+        assertEquals(Action.WAIT, sample(11100))
+        assertEquals(Action.WAIT, sample(14100, playing = false))
+        assertEquals(Action.WAIT, sample(17100))
+        assertEquals(Action.WAIT, sample(19099))
+        assertEquals(Action.RECOVER, sample(19100))
+        // Новое состояние между колбэком и опросом отменяет отложенный повтор.
+        assertEquals(Action.WAIT, sample(19101, playing = false))
+        assertEquals(Action.CONFIRM, seek.sample(19102, 148_579, true, false, true, false, 3000, true))
+    }
+
+    @Test
+    fun movementConfirmsRetryOnlyAfterNewClockAdvancesAndKeepsWatchPositionUntilThen() {
+        val tracker = WatchTracker(WatchSession(12, "session", 60_000)) {}
+        tracker.seek()
+        fun sample(now: Long, pos: Long): Action {
+            val action = seek.sample(now, pos, true, true, false, false, 6000, watchReady = true)
+            tracker.sample(pos, 160_000, ready = action == Action.CONFIRM, playing = true)
+            return action
+        }
+        assertEquals(Action.WAIT, sample(0, 148_579))
+        assertEquals(Action.WAIT, sample(150, 148_890))
+        assertEquals(Action.WAIT, sample(500, 148_890))
+        assertEquals(Action.RECOVER, sample(2150, 148_890))
+        seek = seek.retry()
+        assertEquals(Action.WAIT, sample(2400, 148_579))
+        assertEquals(Action.WAIT, sample(2699, 148_878))
+        assertEquals(60_000L, tracker.position)
+        assertEquals(Action.CONFIRM, sample(2700, 148_879))
+        assertEquals(148_879L, tracker.position)
     }
 
     @Test

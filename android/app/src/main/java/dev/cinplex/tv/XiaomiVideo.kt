@@ -6,8 +6,6 @@ import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCrypto
 import android.os.Build
 import android.os.Handler
-import android.os.SystemClock
-import android.util.Log
 import android.view.Display
 import android.view.Surface
 import androidx.annotation.OptIn
@@ -19,17 +17,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
-import java.nio.ByteBuffer
 
 internal fun isXiaomiBox() = Build.VERSION.SDK_INT == 34 && Build.DEVICE == "jaws" && Build.MODEL == "MiTV-AFKR0"
 
@@ -44,7 +37,7 @@ internal fun videoPlayerBuilder(
     if (video.name.endsWith(".mkv", true) && (xiaomi || video.analysis?.dolbyVision == true)) {
         return ExoPlayer.Builder(context, MovieRenderers(context, xiaomi, video.analysis, hdr, audio))
     }
-    return ExoPlayer.Builder(context, AudioRenderers(context, audio))
+    return ExoPlayer.Builder(context, AudioRenderers(context, audio, hdr.journal))
 }
 
 @Suppress("DEPRECATION")
@@ -62,24 +55,7 @@ private class MovieRenderers(
     private val analysis: Analysis?,
     private val hdr: HdrPlayback,
     audio: AudioSettings
-) : AudioRenderers(context, audio) {
-    override fun buildAudioSink(
-        context: Context,
-        enableFloatOutput: Boolean,
-        enableAudioOutputPlaybackParams: Boolean
-    ): AudioSink? {
-        if (!xiaomi || mode == AudioMode.DECODE) {
-            return super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
-        }
-        val provider = AudioTrackAudioOutputProvider.Builder(context).build()
-        val sink = DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(enableFloatOutput)
-            .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-            .setAudioOutputProvider(provider)
-            .build()
-        return XiaomiAudioSink(sink, provider)
-    }
-
+) : AudioRenderers(context, audio, hdr.journal) {
     override fun buildVideoRenderers(
         context: Context,
         extensionRendererMode: Int,
@@ -232,7 +208,8 @@ private class HdrRenderer(
             val supported = defaults.filter {
                 it.mimeType == MimeTypes.VIDEO_DOLBY_VISION && it.isFormatSupported(context, format)
             }.mapTo(mutableSetOf()) { it.name }
-            val names = dv7Order(hardware.dvChoices(), xiaomi, hdr.dv7.preferred, supported)
+            val candidates = hardware.dvChoices()
+            val names = dv7Order(candidates, xiaomi, hdr.dv7.preferred, supported, layer)
             val codecs = names.mapNotNull(hardware.associateBy { it.name }::get)
             val path = when {
                 codecs.isEmpty() -> null
@@ -242,6 +219,15 @@ private class HdrRenderer(
             options = HdrOptions(base, path)
             if (request.mode == base) return result("manualBase", listOf(baseDecoder))
             if (codecs.isEmpty()) return result("noDv7Candidate", listOf(baseDecoder))
+            val first = codecs.first().name
+            val priority = when {
+                first == hdr.dv7.preferred -> "manual"
+                layer == Dv7Layer.MEL && candidates.any { it.name == first && it.profile8 } -> "melP8"
+                first == tested?.name -> "xiaomi"
+                first in supported -> "supported"
+                else -> "hardware"
+            }
+            journal?.dv("Priority", "code" to priority, "layer" to layer.name, "decoder" to first)
             return result("original7", codecs + baseDecoder)
         }
         val dv = tested ?: defaults.firstOrNull {
@@ -334,31 +320,5 @@ private class HdrRenderer(
         }
         val choices = if (stream?.dv != null) options?.copy(dv = stream.dv) else options
         events.post { hdr.initialized(id, choices, stream, name, initializedTimestampMs) }
-    }
-}
-
-@OptIn(UnstableApi::class)
-private class XiaomiAudioSink(sink: AudioSink, private val provider: AudioTrackAudioOutputProvider) :
-    ForwardingAudioSink(sink) {
-    private val restart = Ac3Restart()
-    private var ac3 = false
-
-    override fun configure(config: AudioSink.AudioSinkConfig) {
-        super.configure(config)
-        ac3 = config.format.sampleMimeType == MimeTypes.AUDIO_AC3
-    }
-
-    override fun flush() {
-        super.flush()
-        if (ac3) restart.flush(SystemClock.elapsedRealtime())
-    }
-
-    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        if (ac3 && restart.pending) {
-            val now = SystemClock.elapsedRealtime()
-            if (restart.shouldWait(now, provider.hasPendingReleases())) return false
-            Log.i("CinplexSeek", "AC3 first buffer after flush ms=${now - restart.flushedAt}")
-        }
-        return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
     }
 }

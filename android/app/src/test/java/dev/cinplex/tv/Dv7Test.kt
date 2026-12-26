@@ -41,6 +41,25 @@ class Dv7Test {
     }
 
     @Test
+    fun originalMelTriesProfileEightBeforeXiaomiOrNativeUnlessOverridden() {
+        assertTrue(DvDecoder("p8", setOf(256)).profile8)
+        assertFalse(DvDecoder("p7", setOf(128)).profile8)
+        val both = native.copy(name = "both", profiles = native.profiles + hevc.profiles)
+        val codecs = listOf(p5, native, xiaomi, hevc, both, hevc)
+        fun order(preferred: String? = null, layer: Dv7Layer = Dv7Layer.MEL) =
+            dv7Order(codecs, true, preferred, setOf("native", "both"), layer)
+        val mel = listOf("both", "hevc", XIAOMI_DV7, "native", "p5")
+        assertEquals(mel, order())
+        assertEquals(mel, order("removed"))
+        assertEquals(listOf("p5") + mel.dropLast(1), order("p5"))
+        assertEquals(listOf(XIAOMI_DV7, "native", "both", "hevc", "p5"), order(layer = Dv7Layer.FEL))
+        assertEquals(
+            listOf(XIAOMI_DV7, "native", "p5"),
+            dv7Order(listOf(native, p5, xiaomi), true, layer = Dv7Layer.MEL)
+        )
+    }
+
+    @Test
     fun preferenceMovesOneDecoderAndPreservesFallbacksWithoutDuplicates() {
         val decoders = listOf(xiaomi, hevc, native, hevc.copy(name = "second"))
         val normal = listOf(XIAOMI_DV7, "native", "hevc", "second")

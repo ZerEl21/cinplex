@@ -144,6 +144,42 @@ public sealed class ReportSummaryTests
     }
 
     [TestMethod]
+    public void StuckReadyDuringSeekIsCountedOnceAndRetryIsNotAnotherCommand()
+    {
+        var text = Summary([],
+            new { ms = 0, kind = "video", dv = 7, layer = "MEL" },
+            new { ms = 25, kind = "decoder", type = "dvStarted", mode = "DV", decoder = "dv.test", output = "ORIGINAL" },
+            new { ms = 90, kind = "seek", type = "seek", seek = 1, positionMs = 80000, targetMs = 90000 },
+            new { ms = 810, kind = "stall", type = "seekReady", code = "noAudioEvent", seek = 1,
+                positionMs = 91000, bufferMs = 6000, elapsedMs = 500, playing = 1, audioReady = 1, videoReady = 1 },
+            new { ms = 2310, kind = "recover", type = "seekReady", seek = 1, positionMs = 91000, targetMs = 90000, elapsedMs = 2000 },
+            new { ms = 2410, kind = "audioOutput", type = "ac3Restart", elapsedMs = 100, pending = 0 },
+            new { ms = 2810, kind = "audio", type = "recover", seek = 1, elapsedMs = 500 },
+            new { ms = 3110, kind = "resumed", type = "recover", seek = 1, positionMs = 90500, elapsedMs = 2800 });
+        Assert.Contains("Исходник · Dolby Vision 7 MEL", text);
+        Assert.Contains("Декодер Dolby Vision · dv.test · оригинал", text);
+        Assert.Contains("Остановок после начала просмотра — 1", text);
+        Assert.Contains("позиция стоит в READY уже 500 мс. запас 6000 мс. нет события движения звука", text);
+        Assert.Contains("Автоповтор перемотки через 2000 мс без движения · 00:01:31 → 00:01:30 · запуск звука через 500 мс", text);
+        Assert.Contains("подтверждено движение через 2800 мс", text);
+        Assert.DoesNotContain("×2", text);
+    }
+
+    [TestMethod]
+    public void FailedRetryAndPauseDoNotClaimMotion()
+    {
+        var text = Summary([],
+            new { ms = 10, kind = "stall", type = "seekAudio", seek = 5, positionMs = 90000, elapsedMs = 510 },
+            new { ms = 1510, kind = "recover", positionMs = 90000, targetMs = 90001 },
+            new { ms = 3800, kind = "state", type = "seekStalled", positionMs = 90000, bufferMs = 4000 },
+            new { ms = 4300, kind = "ready", type = "recover", paused = 1, positionMs = 90000 });
+        Assert.Contains("аудио потеряло готовность", text);
+        Assert.Contains("После автоповтора позиция стоит", text);
+        Assert.Contains("Автоповтор завершён на паузе", text);
+        Assert.DoesNotContain("подтверждено движение", text);
+    }
+
+    [TestMethod]
     public void FillingRateIsWeightedAndKeepsZeroThroughput()
     {
         var text = Summary([],

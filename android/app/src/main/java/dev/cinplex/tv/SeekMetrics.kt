@@ -24,13 +24,14 @@ private const val TAG = "CinplexSeek"
 
 // Загрузчик и декодер работают на разных потоках. От предыдущего перехода
 // могут ещё приходить данные, поэтому первый байт привязан к началу запроса.
-internal class SeekTrace(private val id: Long, val start: Long) {
+internal class SeekTrace(private val id: Long, val start: Long, val type: String) {
     @Volatile
     var dispatchedAt = Long.MAX_VALUE
     var frameAt: Long? = null
     var readyPosition: Long? = null
     var moving = false
     var paused = false
+    var audioAdvanced = false
 
     fun log(event: String, now: Long = SystemClock.elapsedRealtime()) {
         Log.i(TAG, "#$id +${now - start}ms $event")
@@ -80,6 +81,7 @@ internal class Measurements(val journal: ReportJournal? = null) : AnalyticsListe
     private var audioReady: Boolean? = null
     private var videoReady: Boolean? = null
     private var recover = false
+    private var stopAt: Long? = null
     val pending get() = check != null
 
     fun playCommand(playing: Boolean, position: Long) {
@@ -105,18 +107,23 @@ internal class Measurements(val journal: ReportJournal? = null) : AnalyticsListe
             "positionMs" to player.currentPosition,
             "targetMs" to target
         )
+        stalled = false
+        recover = false
+        stopAt = null
+        check = SeekCheck(target)
+        buffer.pending = true
+        startAttempt(player, target, type)
+    }
+
+    private fun startAttempt(player: ExoPlayer, target: Long, type: String) {
         waitingForFrame.set(null)
         lastSeek = "…"
         seekSound = "—"
-        stalled = false
-        recover = false
-        check = SeekCheck(target)
-        buffer.pending = true
-        val current = SeekTrace(seeks, SystemClock.elapsedRealtime())
+        val current = SeekTrace(seeks, SystemClock.elapsedRealtime(), type)
         trace = current
         latest = current
         current.log(
-            "seek from=${player.currentPosition} to=$target buffer=${player.totalBufferedDuration} " +
+            "$type from=${player.currentPosition} to=$target buffer=${player.totalBufferedDuration} " +
                 "play=${player.playWhenReady} threshold=${BuildConfig.SEEK_BUFFER_MS}"
         )
         // Граница в очереди Media3 перед seekTo. При серии нажатий сначала
@@ -129,9 +136,13 @@ internal class Measurements(val journal: ReportJournal? = null) : AnalyticsListe
 
     override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
         if (frame == "—") frame = (renderTimeMs - start).toString()
-        journal?.event("frame", "elapsedMs" to (renderTimeMs - (latest?.start ?: start)), "seek" to seeks)
-        val current = latest ?: return
+        val current = latest
+        if (current == null) {
+            journal?.event("frame", "elapsedMs" to (renderTimeMs - start), "seek" to seeks)
+            return
+        }
         if (renderTimeMs < current.dispatchedAt || current.frameAt != null) return
+        journal?.event("frame", "elapsedMs" to (renderTimeMs - current.start), "seek" to seeks, "type" to current.type)
         current.frameAt = renderTimeMs
         lastSeek = (renderTimeMs - current.start).toString()
         if (!current.paused) waitingForFrame.set(current)
@@ -160,6 +171,7 @@ internal class Measurements(val journal: ReportJournal? = null) : AnalyticsListe
         journal?.event("audio", "elapsedMs" to result.elapsedMs, "type" to result.type, "seek" to result.seek)
         if (result.seek != seeks) return
         val current = latest ?: return
+        current.audioAdvanced = true
         // Запоздалое сообщение старого AudioTrack при двух быстрых нажатиях.
         if (current.paused || current.readyPosition == null || seekSound != "—") return
         seekSound = (eventTime.realtimeMs - current.start).toString()
@@ -207,6 +219,7 @@ internal class Measurements(val journal: ReportJournal? = null) : AnalyticsListe
         trace?.log("error=${error.errorCodeName} pendingData=${error.cause is VideoDataPending}")
         buffer.pending = false
         check = null
+        stopAt = null
         recover = false
         trace = null
         latest = null
@@ -245,35 +258,84 @@ internal class Measurements(val journal: ReportJournal? = null) : AnalyticsListe
                 current.log("moving pos=$pos")
             }
         }
-        val audioBlocked = player.playbackState == Player.STATE_BUFFERING &&
-            player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-            current.frameAt != null && audioReady == false && videoReady == true &&
+        val now = SystemClock.elapsedRealtime()
+        val buffered = player.totalBufferedDuration
+        val canWatch = current.type != "hdr" && current.frameAt != null && player.playerError == null &&
+            player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        val audioBlocked = canWatch && player.playbackState == Player.STATE_BUFFERING &&
+            audioReady == false && videoReady == true &&
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
         val action = active.sample(
-            SystemClock.elapsedRealtime(),
+            now,
             pos,
             ready,
             player.isPlaying,
             !player.playWhenReady,
             audioBlocked,
-            player.totalBufferedDuration
+            buffered,
+            watchReady = canWatch
         )
+        val reason = if (ready) "seekReady" else "seekAudio"
+        if (active.stoppedMs >= 500 && stopAt == null) {
+            stopAt = now - active.stoppedMs
+            journal?.event(
+                "stall",
+                "type" to reason,
+                "seek" to seeks,
+                "positionMs" to pos,
+                "targetMs" to active.target,
+                "bufferMs" to buffered,
+                "elapsedMs" to active.stoppedMs,
+                "state" to player.playbackState,
+                "playing" to player.isPlaying,
+                "loading" to player.isLoading,
+                "firstMs" to current.frameAt?.minus(current.start),
+                "code" to if (current.audioAdvanced) "audioAdvanced" else "noAudioEvent",
+                "audioReady" to audioReady,
+                "videoReady" to videoReady,
+                "dropped" to dropped
+            )
+        }
+        recover = action == SeekCheck.Action.RECOVER
         when (action) {
-            SeekCheck.Action.WAIT -> if (!audioBlocked || player.totalBufferedDuration < 3000) recover = false
-            SeekCheck.Action.RECOVER -> recover = true
+            SeekCheck.Action.WAIT, SeekCheck.Action.RECOVER -> Unit
             SeekCheck.Action.STALLED -> if (!stalled) {
                 stalled = true
-                current.log("audio stalled after recovery")
-            }
-            SeekCheck.Action.CONFIRM -> {
+                current.log("stalled after recovery reason=$reason")
                 journal?.event(
-                    "ready",
+                    "state",
+                    "state" to player.playbackState,
+                    "type" to "seekStalled",
+                    "code" to reason,
                     "seek" to seeks,
                     "positionMs" to pos,
-                    "bufferMs" to player.totalBufferedDuration
+                    "bufferMs" to buffered,
+                    "elapsedMs" to active.stoppedMs
+                )
+            }
+            SeekCheck.Action.CONFIRM -> {
+                current.paused = !player.playWhenReady
+                val stopped = stopAt
+                if (!current.paused && stopped != null) {
+                    journal?.event(
+                        "resumed",
+                        "type" to current.type,
+                        "seek" to seeks,
+                        "positionMs" to pos,
+                        "elapsedMs" to now - stopped
+                    )
+                }
+                stopAt = null
+                journal?.event(
+                    "ready",
+                    "type" to current.type,
+                    "seek" to seeks,
+                    "positionMs" to pos,
+                    "bufferMs" to buffered,
+                    "elapsedMs" to now - current.start,
+                    "paused" to current.paused
                 )
                 current.log("confirmed pos=$pos playing=${player.isPlaying} buffer=${player.totalBufferedDuration}")
-                current.paused = !player.playWhenReady
                 if (current.paused) waitingForFrame.set(null)
                 check = null
                 stalled = false
@@ -287,10 +349,22 @@ internal class Measurements(val journal: ReportJournal? = null) : AnalyticsListe
     fun recoverIfNeeded(player: ExoPlayer) {
         if (!recover) return
         recover = false
-        val target = check?.retryPosition(player.currentPosition) ?: return
-        audioStart.expect("recover", SystemClock.elapsedRealtime(), seeks)
-        journal?.event("recover", "positionMs" to player.currentPosition, "targetMs" to target)
-        trace?.log("reset audio pos=${player.currentPosition} to=$target buffer=${player.totalBufferedDuration}")
+        val active = check ?: return
+        val now = SystemClock.elapsedRealtime()
+        val pos = player.currentPosition
+        val target = active.retryPosition(pos)
+        journal?.event(
+            "recover",
+            "type" to if (player.playbackState == Player.STATE_READY) "seekReady" else "seekAudio",
+            "seek" to seeks,
+            "positionMs" to pos,
+            "targetMs" to target,
+            "bufferMs" to player.totalBufferedDuration,
+            "elapsedMs" to active.stoppedMs
+        )
+        audioStart.expect("recover", now, seeks)
+        check = active.retry()
+        startAttempt(player, target, "recover")
         // Сброс рендереров и AudioSink в том же сеансе с теми же дорожками.
         // Повтор может потребовать заново запросить диапазон.
         player.seekTo(target)

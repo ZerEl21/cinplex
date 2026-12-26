@@ -416,7 +416,7 @@ private fun PlayerScreen(
                 player.playerError?.cause is VideoDataPending -> "Фрагмент ещё не загружен. Назад — к файлу"
                 readFailed() -> "Не удалось прочитать видео с сервера. ОК — к файлу"
                 player.playerError != null -> "Ошибка плеера • ${player.playerError?.errorCodeName}    Назад — к файлу"
-                metrics.stalled -> "Звук не запустился. Смените дорожку или повторите перемотку"
+                metrics.stalled -> "Воспроизведение остановилось. Смените дорожку или повторите перемотку"
                 loadingSince != null && now - loadingSince >= 500 -> "Загрузка…"
                 else -> ""
             }

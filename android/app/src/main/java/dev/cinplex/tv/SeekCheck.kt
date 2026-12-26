@@ -2,15 +2,18 @@ package dev.cinplex.tv
 
 // Один экземпляр на последнее отпускание кнопки. На Xiaomi READY иногда длится
 // всего 80–100 мс, затем звук останавливается даже при запасе в 50 секунд.
-internal class SeekCheck(private val target: Long) {
+internal class SeekCheck(val target: Long, val retried: Boolean = false) {
     enum class Action { WAIT, CONFIRM, RECOVER, STALLED }
 
     private var readyAt: Long? = null
     private var readyPosition = 0L
     private var stalledAt: Long? = null
     private var stalledPosition = 0L
-    private var retried = false
-    private var wasReady = false
+    private var previousPosition = 0L
+    private var stalledReady = false
+    private var wasReady = retried
+    var stoppedMs = 0L
+        private set
 
     // В момент сбоя часы AC-3 на Xiaomi прыгнули вперёд почти на секунду.
     // Media3 игнорирует повтор ровно в текущую миллисекунду.
@@ -23,8 +26,10 @@ internal class SeekCheck(private val target: Long) {
         playing: Boolean,
         paused: Boolean,
         audioBlocked: Boolean,
-        bufferedMs: Long
+        bufferedMs: Long,
+        watchReady: Boolean = false
     ): Action {
+        stoppedMs = 0
         if (ready) wasReady = true
         if (ready && paused) return Action.CONFIRM
         if (ready && playing) {
@@ -33,27 +38,33 @@ internal class SeekCheck(private val target: Long) {
             if (since == null || moved < 0 || moved > now - since + 200) {
                 readyAt = now
                 readyPosition = position
-            } else if (moved >= 300 && now - since >= 300) {
+            } else if (position > previousPosition && moved >= 300 && now - since >= 300) {
                 return Action.CONFIRM
             }
+            previousPosition = position
         } else {
             readyAt = null
         }
-        if (!wasReady || !audioBlocked || ready || paused || bufferedMs < 3000) {
+        // После быстрого перехода внутри буфера оба рендерера могут остаться
+        // готовы. Одного скачка часов недостаточно для подтверждения движения.
+        val watching = if (ready) playing && watchReady else wasReady && audioBlocked
+        if (!watching || paused || bufferedMs < 3000) {
             stalledAt = null
             return Action.WAIT
         }
-        if (stalledAt == null || position != stalledPosition) {
+        if (stalledAt == null || position != stalledPosition || ready != stalledReady) {
             stalledAt = now
             stalledPosition = position
+            stalledReady = ready
             return Action.WAIT
         }
-        if (now - checkNotNull(stalledAt) < 2000) return Action.WAIT
-        if (retried) return Action.STALLED
-        retried = true
-        stalledAt = null
-        return Action.RECOVER
+        stoppedMs = now - checkNotNull(stalledAt)
+        if (stoppedMs < 2000) return Action.WAIT
+        // Лимит расходуем только при фактической отправке seekTo вне колбэков.
+        return if (retried) Action.STALLED else Action.RECOVER
     }
+
+    fun retry() = SeekCheck(target, retried = true)
 }
 
 // Эксперимент только между запросом перехода и первым READY.

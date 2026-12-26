@@ -199,7 +199,27 @@ internal sealed class PlaybackTimeline
                     break;
                 case "mark": Add(e, $"Отметка зрителя · {Time(e.Position)}"); break;
                 case "error": Add(e, $"Ошибка {e.Label("code")} · {Time(e.Position)}"); break;
+                case "stall" when e.Type is "seekReady" or "seekAudio":
+                    var reason = e.Type == "seekReady" ? "позиция стоит в READY" : "аудио потеряло готовность";
+                    var sound = e.Label("code") == "noAudioEvent" ? ", нет события движения звука" : "";
+                    Add(e, $"Остановка после перемотки №{e.Number("seek")} · {Time(e.Position)}, " +
+                        $"{reason} уже {e.Number("elapsedMs")} мс, запас {e.Number("bufferMs")} мс{sound}");
+                    break;
                 case "stall": Add(e, $"Остановка · {Time(e.Position)}, запас {e.Number("bufferMs")} мс"); break;
+                case "recover":
+                    var wait = e.Has("elapsedMs") ? $" через {e.Number("elapsedMs")} мс без движения" : "";
+                    Add(e, $"Автоповтор перемотки{wait} · {Time(e.Position)} → {Time(e.Number("targetMs"))}" +
+                        AudioDelay(i, "recover"));
+                    break;
+                case "state" when e.Type == "seekStalled":
+                    Add(e, $"После автоповтора позиция стоит · {Time(e.Position)}, запас {e.Number("bufferMs")} мс");
+                    break;
+                case "ready" when e.Type == "recover" && e.Number("paused") == 1:
+                    Add(e, $"Автоповтор завершён на паузе · {Time(e.Position)}");
+                    break;
+                case "resumed" when e.Type is "seek" or "recover":
+                    Add(e, $"После перемотки подтверждено движение через {e.Number("elapsedMs")} мс · {Time(e.Position)}");
+                    break;
                 case "resumed": Add(e, $"Движение позиции возобновилось через {e.Number("elapsedMs")} мс"); break;
                 case "exit": Add(e, $"Выход из плеера · {Time(e.Position)}"); break;
             }

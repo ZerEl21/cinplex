@@ -68,11 +68,28 @@ class ServerContractTest {
                     home.journal.dv("Track", "code" to "dvhe.07.06", "mode" to "AUTO", "output" to "1,2")
                     home.journal.dv("Profile", "decoder" to "sample.dv", "code" to "profile-128 level-32")
                     home.journal.dv("Settings", "layer" to "MEL", "compatibility" to false)
+                    home.journal.dv("Priority", "code" to "melP8", "layer" to "MEL", "decoder" to "sample.dv")
                     home.journal.dv("Order", "decoder" to "sample.dv", "selected" to 0)
                     home.journal.dv("InitError", "decoder" to "sample.dv", "code" to "CodecException")
                     home.journal.dv("Started", "decoder" to "second.dv", "output" to "ORIGINAL", "timeMs" to 1234)
                     home.journal.event("play", "type" to "command", "paused" to false, "positionMs" to 1234)
                     home.journal.event("audio", "type" to "resume", "elapsedMs" to 340)
+                    home.journal.event(
+                        "stall",
+                        "type" to "seekReady",
+                        "code" to "noAudioEvent",
+                        "seek" to 1,
+                        "firstMs" to 150,
+                        "audioReady" to true,
+                        "videoReady" to true,
+                        "targetMs" to 90000,
+                        "positionMs" to 91000,
+                        "bufferMs" to 6000,
+                        "elapsedMs" to 550
+                    )
+                    home.journal.event("recover", "type" to "seekReady", "seek" to 1, "targetMs" to 90000)
+                    home.journal.event("audioOutput", "type" to "ac3Restart", "elapsedMs" to 110, "pending" to false)
+                    home.journal.event("resumed", "type" to "recover", "seek" to 1, "elapsedMs" to 2800)
                     home.journal.event("sample", "type" to "filling", "bytes" to 12000000, "elapsedMs" to 1000)
                     home.journal.flush(true)
                     home.command("stop")

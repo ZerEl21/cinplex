@@ -48,10 +48,22 @@ internal static class ReportSummary
                         "DECODE" => "декодирование звука", "PASSTHROUGH" => "сквозной звук", _ => Label("mode")
                     };
                     text.AppendLine($"{Label("container")} {Label("codec")} {Number("width")}×{Number("height")} · {Number("fpsMilli") / 1000d:F3} кадр/с · {Number("bitrate") / 1e6:F1} Мбит/с · {audio}");
+                    if (Number("dv") > 0)
+                    {
+                        var layer = Label("layer") is "MEL" or "FEL" ? $" {Label("layer")}" : "";
+                        text.AppendLine($"Исходник · Dolby Vision {Number("dv")}{layer}");
+                    }
                     text.AppendLine($"Буфер {Number("bufferMiB")} МиБ, блок {Number("blockKiB")} КиБ.");
                     waiting += maxRebuffer;
                     maxRebuffer = 0;
                     previousFilling = false;
+                    break;
+                case "decoder" when row.Type == "dvStarted" && Label("mode") == "DV":
+                    var stream = Label("output") switch
+                    {
+                        "ORIGINAL" => " · оригинал", "COMPATIBLE" => " · преобразование в 8.1", _ => ""
+                    };
+                    text.AppendLine($"Декодер Dolby Vision · {Label("decoder")}{stream}");
                     break;
                 case "sample":
                     all.Add(row);

@@ -179,7 +179,8 @@ internal class PlaybackReport(private val journal: ReportJournal, private val me
             "dropped" to metrics.dropped,
             "rebuffers" to stats?.totalRebufferCount,
             "rebufferMs" to stats?.totalRebufferTimeMs,
-            "pending" to switching,
+            "pending" to (switching || metrics.pending),
+            "seek" to metrics.seeks.takeIf { metrics.pending },
             *metrics.readiness()
         )
     }
