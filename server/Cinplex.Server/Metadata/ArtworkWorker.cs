@@ -68,7 +68,9 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                     job.SeasonSource != null && job.SeasonSource != client.Name)
                     continue;
                 var cached = job.Galleries.FirstOrDefault(g => g.Provider == client.Name);
-                if (cached == null && job.Season < 0 && job.ManualUtc == null &&
+                // При ручной проверке fresh уже исключает файлы прошлого прохода.
+                // Резервный API нужен только для недостающей или лучшей картинки.
+                if (cached == null && job.Season < 0 &&
                     !NeedsAnotherSource(client, fresh, job.Links[0].Kind == "Movie"))
                     continue;
                 var refreshGallery = job.ManualUtc == null && job.Season < 0 && client == movies.Tmdb &&
@@ -167,7 +169,12 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
         // Если TMDB отключён или временно недоступен, старая галерея
         // не закрывает проверку. После ответа повторяем только загрузку файла.
         var version = posterPending ? MetadataStore.BackdropVersion : MetadataStore.ArtworkVersion;
-        try { store.FinishArtwork(job, finished, next, failed, version); }
+        try
+        {
+            // Повтор может изменить только срок в панели, не заменив ни одного файла.
+            if (store.FinishArtwork(job, finished, next, failed, version) && job.ManualUtc != null)
+                changed();
+        }
         catch (SqliteException) { } // Срок не сдвинут, очередь повторит задание.
 
         async Task<bool> ApplyAsync(ArtworkGallery gallery, IEnumerable<ArtworkCandidate> candidates, ArtworkChoice? previous)

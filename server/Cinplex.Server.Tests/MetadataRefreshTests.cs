@@ -41,6 +41,26 @@ public sealed partial class TmdbTests
             Assert.Contains("Обновлено 1", done);
             Assert.AreEqual(1, api.Requests.Count(r => r.Path.Contains("/search/movie")));
             Assert.AreEqual(1, api.Requests.Count(r => r.Path.Contains("append_to_response=images")));
+
+            var retry = DateTime.UtcNow.AddMinutes(10);
+            index.Sql($"""
+                UPDATE artwork_jobs SET manual_utc = {DateTime.UtcNow.Ticks}, failures = 1, next_utc = {retry.Ticks};
+                """);
+            var deferred = WebUtility.HtmlDecode(await client.GetStringAsync("/"));
+            Assert.Contains("Обработано 1 из 1", deferred);
+            Assert.Contains("Обновлено 1", deferred);
+            Assert.Contains($"Повторная проверка изображений в фоне с {retry.ToLocalTime():dd.MM HH:mm:ss}", deferred);
+            Assert.DoesNotContain("проверьте подключения", deferred);
+            var button = Regex.Match(deferred, """<button[^>]*id="refresh-metadata"[^>]*>""");
+            Assert.IsTrue(button.Success);
+            Assert.DoesNotContain("disabled", button.Value);
+
+            // После повторного разбора имени старая запись могла выбыть из каталога.
+            index.Sql("UPDATE metadata_inputs SET active = 0; UPDATE metadata_refresh SET state = 'Searching'");
+            var skipped = WebUtility.HtmlDecode(await client.GetStringAsync("/"));
+            Assert.Contains("Пропущено после изменения каталога 1", skipped);
+            Assert.DoesNotContain("Без совпадения", skipped);
+            Assert.DoesNotContain("Повторная проверка изображений", skipped);
         }
         finally { await app.StopAsync(); }
     }
@@ -111,6 +131,17 @@ public sealed partial class TmdbTests
         Assert.AreEqual(2, api.Requests.Count(r => r.Path.Contains("/season/")));
         Assert.AreEqual(3L, index.Sql("SELECT count(*) FROM artwork_jobs WHERE manual_utc IS NOT NULL"));
         Assert.AreEqual(0L, index.Sql("SELECT count(*) FROM metadata_jobs WHERE manual"));
+        Assert.IsTrue(store.Progress() is { Updated: 1, ArtworkPending: 1, Busy: true });
+        var retry = DateTime.UtcNow.AddMinutes(7);
+        index.Sql($"UPDATE artwork_jobs SET failures=1, next_utc={retry.Ticks} WHERE season=6");
+        Assert.IsTrue(store.Progress().Busy);
+        index.Sql($"UPDATE artwork_jobs SET failures=1, next_utc={retry.AddMinutes(1).Ticks} WHERE season<>6");
+        var deferred = store.Progress();
+        Assert.IsFalse(deferred.Busy);
+        Assert.AreEqual(retry, deferred.ArtworkRetryUtc);
+        Assert.IsTrue(store.RequestRefresh());
+        Assert.IsFalse(store.RequestRefresh());
+        Assert.IsNull(store.Progress().ArtworkRetryUtc);
     }
 
     [TestMethod]

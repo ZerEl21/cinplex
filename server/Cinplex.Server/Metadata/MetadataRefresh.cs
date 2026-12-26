@@ -3,10 +3,11 @@ using System.Text.Json;
 
 namespace Cinplex.Server.Metadata;
 
-internal sealed record RefreshProgress(int Total, int Pending, int Updated, int Ambiguous,
-    bool Connected, bool Limited, bool Retry)
+internal sealed record RefreshProgress(int Total, int Pending, int Updated, int Ambiguous, int Skipped,
+    int ArtworkPending, DateTime? ArtworkRetryUtc, bool Connected, bool Limited, bool Retry)
 {
-    internal bool Busy => Pending > 0 && Connected;
+    internal bool Busy => Connected && (Pending > 0 || ArtworkPending > 0);
+    internal int Missed => Total - Pending - Updated - Ambiguous - Skipped;
 }
 
 internal sealed partial class MetadataStore
@@ -25,32 +26,40 @@ internal sealed partial class MetadataStore
                 SELECT provider, remaining, allowance, reset_utc, problem, resume_utc FROM metadata_connections
                 WHERE enabled AND provider IN ('tmdb','poiskkino','unofficial')
             ), work AS (
-                SELECT r.state, r.title_id,
-                    r.state = 'Queued' OR (i.active AND (
-                        EXISTS (SELECT 1 FROM metadata_jobs j WHERE j.title_id = r.title_id AND j.manual
-                            AND (j.provider IN (SELECT provider FROM providers) OR (j.provider = 'wikidata'
-                                AND NOT EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'wikidata' AND NOT enabled))))
-                        OR EXISTS (SELECT 1 FROM artwork_jobs a WHERE a.title_id = r.title_id AND a.manual_utc IS NOT NULL)
+                SELECT r.state, r.title_id, r.state <> 'Queued' AND i.active IS NOT 1 AS skipped,
+                    r.state = 'Queued' OR (i.active IS 1 AND EXISTS (
+                        SELECT 1 FROM metadata_jobs j WHERE j.title_id = r.title_id AND j.manual
+                        AND (j.provider IN (SELECT provider FROM providers) OR (j.provider = 'wikidata'
+                            AND NOT EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'wikidata' AND NOT enabled)))
                     )) AS pending
                 FROM metadata_refresh r LEFT JOIN metadata_inputs i USING(title_id)
+            ), artwork AS (
+                -- Первый проход входит в команду. Повторы идут в фоне по тем же заданиям.
+                SELECT a.title_id, MAX(a.failures = 0) AS first_pass,
+                    MIN(a.next_utc) FILTER (WHERE a.failures > 0) AS retry_utc
+                FROM artwork_jobs a JOIN work w USING(title_id)
+                WHERE w.state = 'Matched' AND NOT w.skipped AND a.manual_utc IS NOT NULL
+                GROUP BY a.title_id
             )
             SELECT COUNT(*), COUNT(*) FILTER (WHERE pending),
-                COUNT(*) FILTER (WHERE NOT pending AND state = 'Matched'),
-                COUNT(*) FILTER (WHERE NOT pending AND state <> 'Matched' AND EXISTS (
+                COUNT(*) FILTER (WHERE NOT pending AND NOT skipped AND state = 'Matched'),
+                COUNT(*) FILTER (WHERE NOT pending AND NOT skipped AND state <> 'Matched' AND EXISTS (
                     SELECT 1 FROM metadata_jobs j WHERE j.title_id = work.title_id AND j.kind = 'Title'
                         AND j.reason IN ('Ambiguous','Conflict'))),
+                COUNT(*) FILTER (WHERE skipped),
+                (SELECT COUNT(*) FROM artwork WHERE first_pass), (SELECT MIN(retry_utc) FROM artwork),
                 EXISTS (SELECT 1 FROM providers),
                 EXISTS (SELECT 1 FROM providers WHERE (provider <> 'tmdb' AND remaining * 10 <= allowance AND reset_utc > $now)
                     OR (problem IN ('Daily','Limit','Rate','Total') AND (resume_utc IS NULL OR resume_utc > $now))),
                 EXISTS (SELECT 1 FROM metadata_jobs WHERE manual AND status = 'Retry') OR
-                EXISTS (SELECT 1 FROM artwork_jobs WHERE manual_utc IS NOT NULL AND failures > 0) OR
                 EXISTS (SELECT 1 FROM providers WHERE problem IS NOT NULL AND (resume_utc IS NULL OR resume_utc > $now))
             FROM work
             """, ("$now", DateTime.UtcNow.Ticks));
         using var row = command.ExecuteReader();
         row.Read();
-        return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2), row.GetInt32(3),
-            row.GetBoolean(4), row.GetBoolean(5), row.GetBoolean(6));
+        return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2), row.GetInt32(3), row.GetInt32(4),
+            row.GetInt32(5), row.IsDBNull(6) ? null : new DateTime(row.GetInt64(6), DateTimeKind.Utc),
+            row.GetBoolean(7), row.GetBoolean(8), row.GetBoolean(9));
     }
 
     internal bool RequestRefresh()

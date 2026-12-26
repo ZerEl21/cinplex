@@ -55,22 +55,36 @@
                 }
                 else if (progress.Total > 0)
                 {
-                    <span>@(progress.Busy ? "Обновляем метаданные" : "Обновление метаданных завершено")</span>
+                    <span>@(progress.Pending > 0 ? "Обновляем карточки" : "Проверка карточек завершена")</span>
                     <span>Обработано @(progress.Total - progress.Pending) из @progress.Total</span>
                     <span>Обновлено @progress.Updated</span>
                     @if (progress.Ambiguous > 0)
                     {
                         <span>Неоднозначных совпадений @progress.Ambiguous</span>
                     }
-                    @if (progress.Total - progress.Pending - progress.Updated - progress.Ambiguous is > 0 and var missed)
+                    @if (progress.Missed > 0)
                     {
-                        <span>Без совпадения @missed</span>
+                        <span>Без совпадения @progress.Missed</span>
                     }
-                    @if (progress.Busy && progress.Limited)
+                    @if (progress.Skipped > 0)
+                    {
+                        <span>Пропущено после изменения каталога @progress.Skipped</span>
+                    }
+                    @if (progress.ArtworkPending > 0)
+                    {
+                        <span>Проверяем изображения, осталось карточек @progress.ArtworkPending</span>
+                    }
+                    @if (progress.ArtworkRetryUtc is { } retry)
+                    {
+                        <span>@(retry > DateTime.UtcNow
+                            ? $"Повторная проверка изображений в фоне с {retry.ToLocalTime():dd.MM HH:mm:ss}"
+                            : "Повторно проверяем изображения в фоне")</span>
+                    }
+                    @if (progress.Pending > 0 && progress.Limited)
                     {
                         <span>Часть запросов ждёт восстановления квоты</span>
                     }
-                    else if (progress.Busy && progress.Retry)
+                    else if (progress.Pending > 0 && progress.Retry)
                     {
                         <span>Часть запросов отложена, проверьте подключения</span>
                     }

@@ -84,7 +84,8 @@ public sealed partial class TmdbTests
         foreach (var client in clients.Providers)
             Assert.IsNull(await client.CheckAsync(Key, default));
         api.Requests.Clear();
-        using var queue = new MetadataQueue(index.Store, () => { }, null, clients);
+        // Считаем запросы за названиями без параллельной загрузки галерей.
+        using var queue = new MetadataQueue(index.Store, () => { }, null, clients, loadArtwork: false);
         await queue.StartAsync(default);
         try
         {

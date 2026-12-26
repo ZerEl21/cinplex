@@ -231,6 +231,7 @@ public sealed class ArtworkTests
         internal bool Localized;
         internal bool EnglishLogo;
         internal bool NoBackupLogo;
+        internal bool BackupOffline;
         internal int MainWidth;
         internal int BackgroundWidth = 1920;
         internal int PkWidth = 2800;
@@ -294,7 +295,7 @@ public sealed class ArtworkTests
                 return Json(new { requestsLimit = 200, requestsRemaining = Remaining, ttl = 7200 });
             if (path == "/api/v2.2/films/301")
                 return Json(new { kinopoiskId = 301 });
-            if (NoApi)
+            if (NoApi || name == Ku && BackupOffline)
                 return new(HttpStatusCode.ServiceUnavailable);
             if (name == Tm && path.StartsWith("/3/tv/80/season/1?", StringComparison.Ordinal))
                 return Json(new
@@ -416,6 +417,51 @@ public sealed class ArtworkTests
         Assert.AreEqual(Pk, index.Movie.Title.BackgroundImage!.Provider);
         Assert.IsFalse(store.Progress().Busy);
         Assert.AreEqual(1, store.Progress().Updated);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ManualRefreshDoesNotWaitForUnavailableBackupGallery(bool english)
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var api = new Fixture { EnglishLogo = english, BackupOffline = true };
+        using var clients = api.Build(index);
+        var store = await api.Prepare(index, clients, Tm, Pk, Ku);
+        Assert.IsTrue(store.RequestRefresh());
+        store.Reconcile(default);
+        var job = store.Take(DateTime.UtcNow, clients.Tmdb.Revision!.Value)!;
+        var match = new MatchedTitle(new(Tm, "80"), "Маяк", "Beacon", 2019,
+            ExpiresUtc: DateTime.UtcNow.AddMonths(6), Imdb: "tt0000123", Tmdb: "80");
+        Assert.IsTrue(store.Complete(job, match, DateTime.UtcNow, clients.Tmdb));
+        Assert.IsTrue(store.Progress() is { Busy: true, Updated: 1, Pending: 0, ArtworkPending: 1 });
+        Assert.IsFalse(store.RequestRefresh());
+        await Run(index, clients, false);
+
+        Assert.AreEqual(english, api.Calls.Any(c => c.StartsWith(Ku)));
+        Assert.AreEqual(Tm, index.Movie.Title.CoverImage!.Provider);
+        Assert.AreEqual(Tm, index.Movie.Title.LogoImage!.Provider);
+        Assert.AreEqual(Pk, index.Movie.Title.BackgroundImage!.Provider);
+        var done = store.Progress();
+        Assert.IsTrue(done is { Busy: false, Updated: 1, ArtworkPending: 0 });
+        Assert.AreEqual(english, done.ArtworkRetryUtc.HasValue);
+        Assert.AreEqual(english ? 1L : 0L, index.Sql("SELECT failures FROM artwork_jobs"));
+        if (!english)
+            return;
+
+        api.BackupOffline = false;
+        api.Calls.Clear();
+        Assert.AreEqual(index.Sql("SELECT next_utc FROM artwork_jobs"), done.ArtworkRetryUtc!.Value.Ticks);
+        index.Sql("UPDATE metadata_connections SET resume_utc = 0 WHERE provider = 'unofficial'");
+        index.Restart();
+        using var restored = api.Build(index);
+        await Run(index, restored);
+        Assert.AreEqual(Ku, index.Movie.Title.LogoImage!.Provider);
+        Assert.IsFalse(api.Calls.Any(c => c.EndsWith("/cover.jpg") || c.EndsWith("/orig") || c.Contains("search")));
+        Assert.AreEqual(0L, index.Sql("SELECT COUNT(*) FROM artwork_jobs WHERE manual_utc IS NOT NULL"));
+        Assert.IsNull(store.Progress().ArtworkRetryUtc);
     }
 
     [TestMethod]
