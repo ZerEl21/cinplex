@@ -414,9 +414,7 @@ public sealed partial class TmdbTests
     }
 
     [TestMethod]
-    [DataRow("save")]
-    [DataRow("saveApi")]
-    public async Task ProtectedIndependentPrefixesAndLocalForms(string firstAction)
+    public async Task ProtectedPrefixesSaveTogetherAndCheckIndependently()
     {
         using var index = new Index();
         var api = new Fixture();
@@ -440,25 +438,26 @@ public sealed partial class TmdbTests
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-            var html = await client.GetStringAsync("/settings");
+            var html = await client.GetStringAsync("/settings/metadata");
             Assert.Contains("API Read Access Token", html);
             Assert.Contains("This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.", html);
             Assert.Contains(TmdbRoutes.Api, html);
             Assert.Contains(TmdbRoutes.Images, html);
             Assert.DoesNotContain("Адрес сохранён", WebUtility.HtmlDecode(html));
             Assert.AreEqual(2, Regex.Matches(html, "type=\"url\"").Count);
-            Assert.Contains("form=\"tmdb-token\" name=\"action\" value=\"saveApi\"", html);
+            Assert.DoesNotContain("saveApi", html);
             Assert.DoesNotContain("type=\"checkbox\"", html);
             Assert.IsTrue((await client.GetStringAsync("/tmdb.svg")).StartsWith("<svg"));
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
-            async Task<string> Post(string name, string action, string? url, string? key = null)
+            async Task<string> Post(string action, string? url = null, string? images = null, string? key = null)
             {
-                using var result = await client.PostAsync("/settings", new FormUrlEncodedContent(new Dictionary<string, string>
+                using var result = await client.PostAsync("/settings/metadata", new FormUrlEncodedContent(new Dictionary<string, string>
                 {
-                    ["provider"] = name,
+                    ["provider"] = Tm,
                     ["action"] = action,
                     ["__RequestVerificationToken"] = token,
                     ["address"] = url ?? "",
+                    ["images"] = images ?? "",
                     ["key"] = key ?? ""
                 }));
                 result.EnsureSuccessStatusCode();
@@ -466,41 +465,47 @@ public sealed partial class TmdbTests
                 Assert.DoesNotContain(Key, body);
                 return body;
             }
-            const string saved = "<span class=\"state ready\">Адрес сохранён</span>";
-            var images = await Post(TmdbImages.Source, "images", Images);
-            Assert.Contains("3840×2160", images);
+            var settings = app.Services.GetRequiredService<MovieConnections>();
+            var images = await Post("save", Api, Images);
             Assert.Contains(Images, images);
-            Assert.AreEqual(1, Regex.Matches(images, Regex.Escape(saved)).Count);
-            var invalid = await Post(TmdbImages.Source, "images", Images + "incorrect/");
-            Assert.Contains("без изменений", invalid);
-            Assert.Contains(Images, invalid);
-            Assert.DoesNotContain("incorrect/", invalid);
-            var noToken = await Post(Tm, "saveApi", Api);
-            Assert.DoesNotContain(Api, noToken);
-            Assert.HasCount(2, api.Requests);
-            var connected = await Post(Tm, firstAction, Api + "/first/", Key);
-            Assert.Contains("Основной источник", connected);
-            Assert.Contains("form=\"tmdb-api\" name=\"action\" value=\"saveApi\"", connected);
-            Assert.AreEqual(Api + "/first/3/authentication", api.Requests.Last().Path);
-            var changed = await Post(Tm, "saveApi", Api);
-            Assert.Contains("Адрес API проверен и сохранён", changed);
-            Assert.DoesNotContain(Api + "/first/", changed);
-            Assert.AreEqual(Api + "/3/authentication", api.Requests.Last().Path);
-            var current = WebUtility.HtmlDecode(await client.GetStringAsync("/settings"));
+            Assert.AreEqual(Api + "/", settings.Tmdb.TmdbApiAddress);
+            Assert.IsFalse(settings.Tmdb.Info.Saved);
+            Assert.IsFalse(settings.Tmdb.TmdbRemoved);
+            Assert.IsFalse(settings.Tmdb.Info.Enabled);
+            Assert.Contains("Проверьте полный HTTPS", await Post("save", Api, "http://example.org", Key));
+            Assert.IsFalse(settings.Tmdb.Info.Saved);
+            Assert.AreEqual(Images, settings.Images.PanelAddress.Url);
+            var saved = await Post("save", Api + "/first/", Images + "incorrect/", Key);
+            Assert.Contains("Основной источник", saved);
+            Assert.Contains("Настройки сохранены", saved);
+            Assert.AreEqual(Key, settings.Tmdb.ReadKeyForPanel());
+            Assert.AreEqual(Api + "/first/", settings.Tmdb.TmdbApiAddress);
+            Assert.AreEqual(Images + "incorrect/", settings.Images.PanelAddress.Url);
+            Assert.IsEmpty(api.Requests);
+
+            var checkedPage = await Post("check");
+            Assert.Contains("Проверка пройдена", checkedPage);
+            Assert.Contains("Не удалось проверить ответ", checkedPage);
+            Assert.AreEqual(Api + "/first/3/authentication", api.Requests.First().Path);
+            Assert.StartsWith(Images + "incorrect/t/p/original/", api.Requests.Last().Path);
+            var version = settings.Tmdb.Revision;
+            Assert.Contains("Проверьте полный HTTPS", await Post("save", "http://example.org", Images, Key + "-new"));
+            Assert.AreEqual(version, settings.Tmdb.Revision);
+            Assert.AreEqual(Key, settings.Tmdb.ReadKeyForPanel());
+            Assert.AreEqual(Images + "incorrect/", settings.Images.PanelAddress.Url);
+
+            await Post("save", Api + "/unavailable/", Images);
+            var failed = await Post("check");
+            Assert.Contains("Проверка пройдена", failed);
+            Assert.Contains(Api + "/unavailable/", failed);
+            Assert.IsNotNull(settings.Tmdb.Info.Problem);
+            Assert.AreEqual(Key, settings.Tmdb.ReadKeyForPanel());
+            Assert.AreEqual(Images, settings.Images.PanelAddress.Url);
+            var current = await Post("save", Api, Images);
             Assert.Contains($"value=\"{Api}/\"", current);
             Assert.Contains($"value=\"{Images}\"", current);
-            Assert.AreEqual(2, Regex.Matches(current, Regex.Escape(saved)).Count);
-            Assert.DoesNotContain(Key, current);
             Assert.DoesNotContain("fake-private", await client.GetStringAsync("/movies"));
-            var settings = app.Services.GetRequiredService<MovieConnections>();
-            var version = settings.Tmdb.Revision;
-            var rejected = await Post(Tm, "saveApi", Api + "/unavailable/");
-            Assert.Contains("Адрес API остался без изменений", rejected);
-            Assert.Contains(Api + "/", rejected);
-            Assert.DoesNotContain(Api + "/unavailable/", rejected);
-            Assert.AreEqual(version, settings.Tmdb.Revision);
-            Assert.AreEqual(Api + "/unavailable/3/authentication", api.Requests.Last().Path);
-            Assert.AreEqual(Key, settings.Tmdb.ReadKeyForPanel());
+            Assert.AreEqual(2, Regex.Matches(await Post("check"), "Проверка пройдена").Count);
             Assert.AreEqual(0L, index.Sql("""
                 SELECT count(*) FROM metadata_connections WHERE instr(CAST(secret AS TEXT),'fake-private') > 0
                     OR instr(CAST(api_base AS TEXT),'fake-private') > 0 OR instr(CAST(secret AS TEXT),'synthetic-token') > 0
@@ -548,13 +553,13 @@ public sealed partial class TmdbTests
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             foreach (var provider in connections.Providers)
                 Assert.IsNull(await provider.CheckAsync(provider.Name == Tm ? Key : Key + provider.Name, default));
-            var html = WebUtility.HtmlDecode(await client.GetStringAsync("/settings?provider=tmdb&action=show"));
+            var html = WebUtility.HtmlDecode(await client.GetStringAsync("/settings/metadata?provider=tmdb&action=show"));
             Assert.DoesNotContain(Key, html);
             Assert.AreEqual(3, Regex.Matches(html, "class=\"show-key\"").Count);
             Assert.AreEqual(3, Regex.Matches(html, "placeholder=\"••••••••••••\"").Count);
             Assert.DoesNotContain("saved-key", html);
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
-            Task<HttpResponseMessage> Show(string provider, string verification) => client.PostAsync("/settings",
+            Task<HttpResponseMessage> Show(string provider, string verification) => client.PostAsync("/settings/metadata",
                 new FormUrlEncodedContent(new Dictionary<string, string>
                 {
                     ["provider"] = provider,
@@ -579,7 +584,7 @@ public sealed partial class TmdbTests
             }
             Assert.IsEmpty(fixture.Requests);
             Assert.Contains("Удалить токен и данные TMDB", html);
-            using var removal = await client.PostAsync("/settings", new FormUrlEncodedContent(new Dictionary<string, string>
+            using var removal = await client.PostAsync("/settings/metadata", new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["provider"] = Tm,
                 ["action"] = "remove",
@@ -589,7 +594,7 @@ public sealed partial class TmdbTests
             Assert.Contains("Очистить данные TMDB", WebUtility.HtmlDecode(await removal.Content.ReadAsStringAsync()));
             using var removed = await Show(Tm, token);
             Assert.AreEqual(HttpStatusCode.NotFound, removed.StatusCode);
-            Assert.DoesNotContain(Key, await client.GetStringAsync("/settings"));
+            Assert.DoesNotContain(Key, await client.GetStringAsync("/settings/metadata"));
         }
         finally { await app.StopAsync(); }
     }

@@ -221,7 +221,9 @@ public sealed partial class TmdbTests
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             var html = WebUtility.HtmlDecode(await client.GetStringAsync($"/series/{show.Title.Id}"));
             Assert.Contains("2018", html);
-            Assert.Contains("Сезон 1 · 2021", string.Join(" ", html.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+            Assert.Contains("<h2>Сезон 1</h2>", html);
+            Assert.Contains("<span class=\"year\">2021</span>", html);
+            Assert.DoesNotContain("Другой сезон", html);
             Assert.DoesNotContain("2021-12-30", html);
             Assert.DoesNotContain("2022-01-15", html);
         }

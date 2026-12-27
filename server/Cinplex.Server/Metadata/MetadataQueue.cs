@@ -67,6 +67,7 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
         MetadataJob? job = null;
         CancellationTokenSource? cancellation = null;
         Task<MetadataResult>? response = null;
+        Task<Problem?>? quota = null;
         var artwork = movies == null || !loadArtwork ? null : new ArtworkWorker(folders, movies, changed);
 
         try
@@ -74,6 +75,15 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
             while (true)
             {
                 token.ThrowIfCancellationRequested();
+                // После локального сохранения нового ключа ПоискКино его лимит
+                // ещё неизвестен. Остальные сервисы продолжают работать независимо.
+                if (quota?.IsCompleted == true)
+                {
+                    await quota;
+                    quota = null;
+                }
+                if (quota == null && movies?.Primary.Info is { Enabled: true, Allowance: 0, Problem: null })
+                    quota = movies.Primary.CheckAsync(null, token);
                 var now = DateTime.UtcNow;
                 if (now >= checkExpiry)
                 {
@@ -166,6 +176,8 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
             // При аварийном завершении ту же работу вернёт Recover при запуске.
             if (job != null)
                 current.Store.Recover(job.Run);
+            if (quota != null)
+                await quota;
         }
     }
 

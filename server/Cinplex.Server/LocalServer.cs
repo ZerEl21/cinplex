@@ -78,6 +78,7 @@ internal static class LocalServer
             await next();
         });
         app.UseStaticFiles();
+        app.MapGet("/", () => Results.Redirect("/settings"));
         app.MapRazorPages();
         ClientApi.Map(app);
         VideoEndpoint.Map(app);

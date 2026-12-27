@@ -368,6 +368,7 @@ public sealed class ClientApiTests
             var html = WebUtility.HtmlDecode(await client.GetStringAsync(address));
             Assert.Contains("00020.mpls", html);
             Assert.Contains("Dolby Vision P7 MEL", html);
+            Assert.Contains("<span>DV в отдельной дорожке</span>", html);
             Assert.Contains("HDR10", html);
             Assert.Contains("Atmos", html);
             Assert.Contains("PGS", html);

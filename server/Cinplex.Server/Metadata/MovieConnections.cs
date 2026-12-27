@@ -337,7 +337,7 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
 
     // Вызывается под gate. Изменение подключения и запись секрета атомарны.
     // Результат HTTP может обновить только ту ревизию, с которой был начат.
-    private void Save(State next, bool purgeTmdb = false)
+    private void Save(State next, bool purgeTmdb = false, Uri? images = null)
     {
         using var db = folders.Open();
         using var transaction = db.BeginTransaction();
@@ -402,8 +402,60 @@ internal sealed partial class MovieProvider : IMetadataProvider, IDisposable
                 command.ExecuteNonQuery();
             }
         }
+        if (images != null)
+            TmdbImages.Save(command, images);
         transaction.Commit();
         state = next;
+    }
+
+    private bool ValidKey(string key) =>
+        key.Length >= 1 && key.Length <= (IsTmdb ? 4096 : 512) && key.All(c => c is >= '!' and <= '~');
+
+    // Сохранение не зависит от сети. У TMDB оба адреса и секрет меняются
+    // одной транзакцией. Пустое поле при редактировании оставляет прежний ключ.
+    internal Problem? SaveSettings(string? key, string? address, string? images)
+    {
+        if (key != null && !ValidKey(key))
+            return Problem.Key;
+        var apiRoot = address == null ? null : TmdbRoutes.Parse(address, false);
+        var imageRoot = images == null ? null : TmdbRoutes.Parse(images, true);
+        if (address != null && (!IsTmdb || apiRoot == null) || images != null && (!IsTmdb || imageRoot == null))
+            return Problem.Address;
+
+        try
+        {
+            lock (gate)
+            {
+                var current = state.At(Now);
+                if (key == null && current.Secret == null && apiRoot == null && imageRoot == null)
+                    return Problem.Key;
+
+                var next = current;
+                if (key != null && key != ReadKeyForPanel())
+                {
+                    // Лимит ПоискКино узнаем в фоне до первого запроса данных.
+                    var limit = Name == MovieLookup.KU ? UnofficialBudget : 0;
+                    next = new(current.Version, Protect(key), true, limit, limit, Now.AddDays(1),
+                        ApiBase: current.ApiBase);
+                }
+                if (apiRoot != null && apiRoot.AbsoluteUri != TmdbApiAddress)
+                {
+                    next = next with
+                    {
+                        ApiBase = apiRoot.AbsoluteUri == TmdbRoutes.Api ? null : Protect(apiRoot.AbsoluteUri),
+                        Problem = null, Resume = null, Failures = 0
+                    };
+                }
+                // Пока нет токена, настройка адресов не должна означать
+                // удаление доступа к CDN или отменять явную очистку TMDB.
+                if (next != current && next.Secret != null)
+                    next = next with { Version = current.Version + 1 };
+                Save(next, images: imageRoot);
+            }
+        }
+        catch (CryptographicException) { return Problem.Unreadable; }
+        folders.NotifyCatalog();
+        return null;
     }
 
     internal bool Toggle(bool enabled, bool remove = false)

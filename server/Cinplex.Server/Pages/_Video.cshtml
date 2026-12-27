@@ -4,7 +4,7 @@
     var video = Model.Video!;
     var tracks = Model.Tracks!;
 }
-<div class="disc-panel technical">
+<div class="technical">
     <dl class="properties">
         <div><dt>Контейнер</dt><dd>@(video.Container ?? "—")</dd></div>
         <div><dt>Размер кадра</dt><dd>@(video.Width is int w && video.Height is int h ? $"{w} × {h}" : "—")</dd></div>
@@ -16,60 +16,62 @@
     {
         var title = audio ? "Аудиодорожки" : "Субтитры";
         var list = audio ? tracks.Audio : tracks.Subtitles;
-        <h2>@title <span>@list.Length</span></h2>
         @if (list.Length > 0)
         {
-            <div class="track-scroll" tabindex="0" aria-label="@title">
-                <table>
-                    <thead>
-                        <tr>
-                            <th title="Номер потока в файле">№</th><th>Язык</th><th>Название</th><th>Формат</th>
-                            @if (audio)
-                            {
-                                <th>Каналы</th><th>Битрейт</th>
-                            }
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var track in list)
-                        {
+            <details class="track-group" open="@audio">
+                <summary>@title <span>@list.Length</span><svg aria-hidden="true"><use href="#next"/></svg></summary>
+                <div class="track-scroll" tabindex="0" aria-label="@title">
+                    <table>
+                        <thead>
                             <tr>
-                                <td>@(track.Index < 0 ? "—" : track.Index.ToString())</td>
-                                <td title="@track.Language">@Language(track.Language)</td>
-                                <td>
-                                    @(track.Title ?? "—")
-                                    @if (track.Default)
-                                    {
-                                        <span class="accent">По умолчанию</span>
-                                    }
-                                    @if (track.Forced)
-                                    {
-                                        <span class="accent">Принудительные</span>
-                                    }
-                                </td>
-                                <td>
-                                    @(track.Codec ?? "—")
-                                    @if (track.AtmosConfirmed)
-                                    {
-                                        <span class="badge">Atmos</span>
-                                    }
-                                </td>
+                                <th title="Номер потока в файле">№</th><th>Язык</th><th>Название</th><th>Формат</th>
                                 @if (audio)
                                 {
-                                    <td>
-                                        @(track.Channels?.ToString() ?? "—")
-                                        @if (track.Layout is { } layout && layout is not ("mono" or "stereo"))
-                                        {
-                                            <span title="@layout">(@layout.Split('(')[0])</span>
-                                        }
-                                    </td>
-                                    <td>@Rate(track.BitRate)</td>
+                                    <th>Каналы</th><th>Битрейт</th>
                                 }
                             </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
+                        </thead>
+                        <tbody>
+                            @foreach (var track in list)
+                            {
+                                <tr>
+                                    <td>@(track.Index < 0 ? "—" : track.Index.ToString())</td>
+                                    <td title="@track.Language">@Language(track.Language)</td>
+                                    <td>
+                                        @(track.Title ?? "—")
+                                        @if (track.Default)
+                                        {
+                                            <span class="accent">По умолчанию</span>
+                                        }
+                                        @if (track.Forced)
+                                        {
+                                            <span class="accent">Принудительные</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        @(track.Codec ?? "—")
+                                        @if (track.AtmosConfirmed)
+                                        {
+                                            <span class="badge">Atmos</span>
+                                        }
+                                    </td>
+                                    @if (audio)
+                                    {
+                                        <td>
+                                            @(track.Channels?.ToString() ?? "—")
+                                            @if (track.Layout is { } layout && layout is not ("mono" or "stereo"))
+                                            {
+                                                <span title="@layout">(@layout.Split('(')[0])</span>
+                                            }
+                                        </td>
+                                        <td>@Rate(track.BitRate)</td>
+                                    }
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </details>
         }
     }
     <p>

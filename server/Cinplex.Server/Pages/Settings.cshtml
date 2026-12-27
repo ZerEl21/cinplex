@@ -1,139 +1,54 @@
 @page "/settings"
-@using Cinplex.Server.Metadata
-@model SettingsModel
 @inject Cinplex.Server.Home.HomeNetwork Home
+@inject Cinplex.Server.Sources.FolderStore Folders
+@inject Cinplex.Server.Metadata.MovieConnections Connections
 @{
     ViewData["Title"] = "Настройки";
-    var services = Model.Services;
+    var tv = PanelTvStatus.Read(Home);
+    var folders = Folders.List();
+    var services = Connections.Providers.Where(p => p.Info.Enabled).ToArray();
+    var first = folders.Count == 0;
 }
 <div class="intro hero lens">
     <div>
         <h1>Настройки</h1>
-        <p>Управляйте доступом с ТВ и источниками данных для каталога.</p>
+        <p>@(first ? "Начните с медиатеки. Выберите папки, где хранятся ваши видео." : "Медиатека, подключение телевизора и работа сервера.")</p>
     </div>
 </div>
-<section class="settings">
-    <div class="connection heading">
-        <div>
-            <h2>Домашняя сеть</h2>
-            <p data-tv-detail>@PanelTvStatus.Read(Home).Detail</p>
-        </div>
-        <a class="accent" asp-page="/Devices">Подключение и устройства ТВ <svg aria-hidden="true"><use href="#next"/></svg></a>
-    </div>
-</section>
-<section class="settings">
-    <div class="connection heading">
-        <div>
-            <h2>Диагностика</h2>
-            <p>Отчёты с ТВ, запись работы сервера и проверка подключения.</p>
-        </div>
-        <a class="accent" asp-page="/Diagnostics">Открыть диагностику <svg aria-hidden="true"><use href="#next"/></svg></a>
-    </div>
-</section>
-@if (Model.Updates is { } updates)
-{
-    var mode = updates.Mode;
-    <section class="settings connection" id="updates">
-        <form class="heading" method="post" asp-page-handler="Update" data-server-update>
-            <div>
-                <h2>Cinplex Server · @ServerUpdates.Current</h2>
-                <p role="status">Обновления для Windows из GitHub Releases.</p>
-            </div>
-            <button type="submit" class="accent">Проверить обновления</button>
-        </form>
-        <form class="actions update-modes" method="post" asp-page-handler="UpdateMode" aria-label="Режим обновлений">
-            @foreach (var (value, label) in new[] { (UpdateMode.Automatic, "Автоматически"),
-                (UpdateMode.Ask, "Спрашивать перед установкой"), (UpdateMode.Manual, "Вручную") })
-            {
-                <button name="mode" value="@value" aria-pressed="@(value == mode ? "true" : "false")">@label</button>
-            }
-        </form>
-        <p>@(mode switch
-        {
-            UpdateMode.Automatic => "Раз в сутки сервер проверяет обновления и сам устанавливает их, когда плеер закрыт.",
-            UpdateMode.Manual => "Сервер проверяет обновления только по кнопке.",
-            _ => "Раз в сутки сервер проверяет обновления и предлагает установить новую версию."
-        })</p>
-        @if (Request.Query["updated"] == "update-error")
-        {
-            <p class="missing" role="alert">Не удалось сохранить режим обновлений.</p>
-        }
-    </section>
-}
-<div class="page-heading">
-    <h2>Метаданные</h2>
-    <p>Сервисы помогают найти названия, афиши и кадры. Без ключей библиотека работает в локальном режиме.</p>
-</div>
-<section class="settings">
-    <partial name="_Tmdb" model="Model" />
-    @foreach (var service in services)
-    {
-        var pk = service.Name == MovieLookup.PK;
-        var title = pk ? "ПоискКино" : "Kinopoisk API Unofficial";
-        var active = service.Enabled && service.Problem == null && service.Remaining > 0;
-        var failed = Model.ErrorFor == service.Name;
-        <div class="connection">
-            <div class="heading">
-                <h2>@title</h2>
-                <span class="state @(active ? "ready" : service.Enabled ? "missing" : "")">
-                    @(!service.Saved ? "Нет ключа" : !service.Enabled ? "Отключено" :
-                        !active ? "Приостановлено" : Model.Tmdb.Enabled ? "Резервный источник" : services.All(s => s.Enabled) ?
-                            pk ? "Основной источник" : "Резервный источник" : "Подключено")
-                </span>
-            </div>
-            <p>@(pk ? "Работает самостоятельно и дополняет TMDB русскими названиями и фонами." :
-                "Работает самостоятельно и дополняет недостающие данные ПоискКино.")</p>
-            @if (service.Enabled)
-            {
-                <p class="quota">@(pk ? $"Осталось около {service.Remaining} из {service.Allowance} запросов" :
-                    $"Запросов Cinplex за период · {service.Allowance - service.Remaining}") ·
-                    @(pk ? "Сброс" : "Новый период") @service.Reset.ToLocalTime().ToString("dd.MM в HH:mm")</p>
-                @if (service.Problem is { } problem && !failed)
-                {
-                    <p class="missing">@SettingsModel.Message(problem)
-                        @if (service.Resume is { } resume)
-                        {
-                            <span>Следующая попытка @resume.ToLocalTime().ToString("dd.MM в HH:mm").</span>
-                        }
-                    </p>
-                }
-            }
-            @if (failed)
-            {
-                <p class="missing" role="alert">@Model.Error</p>
-            }
-            else if (Request.Query["updated"] == service.Name)
-            {
-                <p class="ready" role="status">Настройки сохранены.</p>
-            }
-            <details class="management" open="@(failed || Request.Query["updated"] == service.Name)">
-                <summary>@(service.Saved ? "Проверить или изменить подключение" : "Подключить")</summary>
-                <partial name="_ProviderKey" model="service" />
-            </details>
-        </div>
-    }
-    <div class="connection">
-        <div class="heading">
-            <h2>Другие переводы названий</h2>
-            <span class="state @(Model.UseTranslations ? "ready" : "")">@(Model.UseTranslations ? "Включено" : "Отключено")</span>
-        </div>
-        <p>Если подключённые сервисы не нашли фильм, Cinplex отправит русское название и год в Викиданные. Найденный перевод проверит по оригинальному названию и идентификаторам фильма. Отдельный ключ не нужен.</p>
-        <form method="post" class="actions">
-            <input type="hidden" name="provider" value="@TranslationLookup.Source">
-            <button name="action" value="@(Model.UseTranslations ? "disable" : "enable")">@(Model.UseTranslations ? "Отключить" : "Включить")</button>
-        </form>
-    </div>
-    <div class="privacy">
-        <svg aria-hidden="true"><use href="#lock"/></svg>
-        <p>После подключения сервер отправляет очищенные названия, тип, известные год и идентификаторы. Для видео без года от 30 минут возможен поиск по названию. Длительность, пути и видео остаются на компьютере. Ключи и свои адреса защищены учётной записью Windows.</p>
-    </div>
-    <div class="privacy credits">
-        <a href="https://www.themoviedb.org/" rel="noopener noreferrer" target="_blank"><img src="/tmdb.svg" alt="TMDB" width="56" height="41"></a>
-        <div>
-            <h2>О программе</h2>
-            <p lang="en">This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.</p>
-            <p>Другие источники сведений и изображений — ПоискКино и Kinopoisk API Unofficial.
-                Для сопоставления переводов используются Викиданные.</p>
-        </div>
-    </div>
-</section>
+<nav class="settings-grid" aria-label="Настройки сервера">
+    <a class="tile library-tile @(first ? "first" : "")" asp-page="/Index">
+        <svg aria-hidden="true"><use href="#folder"/></svg>
+        <strong>Медиатека</strong>
+        <span>Добавить папки с видео и настроить автоматическую проверку.</span>
+        <small>@(first ? "Добавить первую папку" : $"Папок подключено · {folders.Count(f => f.Enabled)}")</small>
+        <svg aria-hidden="true"><use href="#next"/></svg>
+    </a>
+    <a class="tile metadata-tile" asp-page="/Providers">
+        <svg aria-hidden="true"><use href="#posters"/></svg>
+        <strong>Метаданные</strong>
+        <span>Подключить сервисы для распознавания фильмов и сериалов, загрузки названий и постеров.</span>
+        <small>@(services.Length == 0 ? "Только локальные данные" :
+            services.Any(p => p.Info.Problem != null) ? "Есть проблемы с подключением" : $"Сервисов включено · {services.Length}")</small>
+        <svg aria-hidden="true"><use href="#next"/></svg>
+    </a>
+    <a class="tile tv-tile" asp-page="/Devices">
+        <svg aria-hidden="true"><use href="#tv"/></svg>
+        <strong>Подключение ТВ</strong>
+        <span>Добавить телевизор или приставку в домашней сети.</span>
+        <small class="state @tv.Style" data-tv-status aria-live="polite">@tv.Label</small>
+        <svg aria-hidden="true"><use href="#next"/></svg>
+    </a>
+    <a class="tile diagnostics-tile" asp-page="/Diagnostics">
+        <svg aria-hidden="true"><use href="#pulse"/></svg>
+        <strong>Диагностика</strong>
+        <span>Записать проблему с подключением или воспроизведением и сохранить отчёт.</span>
+        <svg aria-hidden="true"><use href="#next"/></svg>
+    </a>
+    <a class="tile updates-tile" asp-page="/Updates">
+        <svg aria-hidden="true"><use href="#download"/></svg>
+        <strong>Обновление</strong>
+        <span>Проверить версию сервера и выбрать режим установки.</span>
+        <small>Cinplex Server · @ServerUpdates.Current</small>
+        <svg aria-hidden="true"><use href="#next"/></svg>
+    </a>
+</nav>

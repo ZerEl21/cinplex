@@ -291,14 +291,14 @@ public sealed class ServerUpdateTests
         await using var server = LocalServer.Build(temp.Data, _ => Task.FromResult<string?>(null), updates: updates);
         await server.StartAsync();
         using var panel = new HttpClient { BaseAddress = new Uri(server.Urls.Single()) };
-        var html = await panel.GetStringAsync("/settings");
+        var html = await panel.GetStringAsync("/settings/updates");
         Assert.Contains("data-server-update", html);
         var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
-        const string route = "/settings?handler=Update";
+        const string route = "/settings/updates?handler=Update";
         using var denied = await panel.PostAsync(route, null);
         Assert.AreEqual(HttpStatusCode.BadRequest, denied.StatusCode);
         var form = new Dictionary<string, string> { ["__RequestVerificationToken"] = token };
-        const string modeRoute = "/settings?handler=UpdateMode";
+        const string modeRoute = "/settings/updates?handler=UpdateMode";
         Assert.AreEqual(HttpStatusCode.BadRequest, (await panel.PostAsync(modeRoute, null)).StatusCode);
         form["mode"] = "42";
         Assert.AreEqual(HttpStatusCode.BadRequest, (await panel.PostAsync(modeRoute, new FormUrlEncodedContent(form))).StatusCode);

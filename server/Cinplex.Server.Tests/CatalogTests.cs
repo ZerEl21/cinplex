@@ -635,7 +635,11 @@ public sealed class CatalogTests
             Assert.Contains("Общий файл · серии 3, 1", card);
             Assert.Contains("Спецвыпуски", card);
             Assert.DoesNotContain("Юг.S00E02", card);
-            Assert.Contains($"video={item.Entry.Id}#video-{item.Entry.Id}", card);
+            Assert.DoesNotContain("class=\"tree-link", card);
+            Assert.Contains("Другой сезон", card);
+            Assert.Contains($"<div class=\"variant\" id=\"variant-{item.Variant}-{item.EpisodeId}\">", card);
+            Assert.Contains($"<div class=\"series-row\" id=\"title-{series.Title.Id}\">", await Get("/series"));
+            Assert.Contains($"<div class=\"movie\" id=\"title-{movie.Title.Id}\">", await Get("/movies"));
             Assert.Contains("Юг.S00E02", await Get($"/series/{series.Title.Id}?season=0"));
             var film = await Get($"/movies/{movie.Title.Id}?variant={movie.Sources.Single().Variant}");
             Assert.Contains("Маяк.2019.2160p.DV.mkv", film);

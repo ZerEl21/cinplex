@@ -160,7 +160,7 @@ public sealed class LibrarySearchTests
                 Regex.Match(html, $"""<a [^>]*{selector}[^>]*href="([^"]+)""").Groups[1].Value;
 
             foreach (var section in new[] { "/movies", "/series", "/videos" })
-                Assert.Contains("action=\"/search\"", await Get(section));
+                Assert.DoesNotContain("action=\"/search\"", await Get(section));
             var movie = index.Movie;
             Assert.Contains($"/movies/{movie.Title.Id}?q=2019", await Get("/search?q=2019"));
             var result = await Get("/search?q=s01e01");
@@ -170,7 +170,8 @@ public sealed class LibrarySearchTests
             var card = await Get(url);
             Assert.Contains("aria-expanded=\"true\"", card);
             Assert.Contains($"/search?q=s01e01#episode-{second.EpisodeId}", card);
-            var tree = await Get(Link(card, "class=\"tree-link accent\""));
+            Assert.DoesNotContain("tree-link", card);
+            var tree = await Get($"/videos?source={second.SourceId}&video={second.Entry.Id}&q=s01e01&episode={second.EpisodeId}");
             var back = Link(tree, $"id=\"card-{second.Entry.Id}\"");
             Assert.Contains($"variant={second.Variant}&episode={second.EpisodeId}", back);
             Assert.Contains("q=s01e01", back);

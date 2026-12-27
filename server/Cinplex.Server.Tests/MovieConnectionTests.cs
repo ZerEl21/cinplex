@@ -537,7 +537,7 @@ public sealed class MovieConnectionTests
         {
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             var settings = app.Services.GetRequiredService<MovieConnections>();
-            var html = await client.GetStringAsync("/settings");
+            var html = await client.GetStringAsync("/settings/metadata");
             Assert.Contains("ПоискКино", WebUtility.HtmlDecode(html));
             Assert.Contains("Kinopoisk API Unofficial", html);
             Assert.DoesNotContain("type=\"password\"", html);
@@ -550,13 +550,13 @@ public sealed class MovieConnectionTests
                 var form = new Dictionary<string, string> { ["provider"] = name, ["action"] = action, ["__RequestVerificationToken"] = token };
                 if (key != null)
                     form.Add("key", key);
-                using var response = await client.PostAsync("/settings", new FormUrlEncodedContent(form));
+                using var response = await client.PostAsync("/settings/metadata", new FormUrlEncodedContent(form));
                 response.EnsureSuccessStatusCode();
                 var result = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
                 Assert.DoesNotContain(Secret, result);
                 return result;
             }
-            using var denied = await client.PostAsync("/settings", new FormUrlEncodedContent(new Dictionary<string, string>
+            using var denied = await client.PostAsync("/settings/metadata", new FormUrlEncodedContent(new Dictionary<string, string>
             { ["provider"] = Pk, ["action"] = "save", ["key"] = Secret + Pk }));
             Assert.AreEqual(HttpStatusCode.BadRequest, denied.StatusCode);
             Assert.IsFalse(settings.Primary.Info.Saved);
@@ -564,22 +564,32 @@ public sealed class MovieConnectionTests
             Assert.IsFalse(settings.Translations.Enabled);
             await Post(TranslationLookup.Source, "enable");
             Assert.IsTrue(settings.Translations.Enabled);
-            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-            api.CheckUnofficial = () => Task.FromResult(new HttpResponseMessage(HttpStatusCode.GatewayTimeout));
-            using (var error = System.Text.Json.JsonDocument.Parse(await Post(Ku, "save", Secret + Ku)))
-                Assert.Contains("не ответил вовремя", error.RootElement.GetProperty("error").GetString()!);
-            Assert.IsFalse(settings.Backup.Info.Saved);
+            var checks = 0;
+            api.CheckUnofficial = () =>
+            {
+                checks++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.GatewayTimeout));
+            };
+            Assert.Contains("Настройки сохранены", await Post(Ku, "save", Secret + Ku));
+            Assert.AreEqual(0, checks);
+            Assert.AreEqual(Secret + Ku, settings.Backup.ReadKeyForPanel());
+            Assert.Contains("не ответил вовремя", await Post(Ku, "check"));
+            Assert.AreEqual(1, checks);
+            Assert.AreEqual(Secret + Ku, settings.Backup.ReadKeyForPanel());
             api.CheckUnofficial = null;
-            using (var success = System.Text.Json.JsonDocument.Parse(await Post(Ku, "save", Secret + Ku)))
-                Assert.AreEqual(Ku, success.RootElement.GetProperty("updated").GetString());
-            client.DefaultRequestHeaders.Accept.Clear();
-            Assert.Contains("Подключено", WebUtility.HtmlDecode(await client.GetStringAsync("/settings")));
-            Assert.Contains("Основной источник", await Post(Pk, "save", Secret + Pk));
+            Assert.Contains("Проверка пройдена", await Post(Ku, "check"));
+            var remaining = settings.Backup.Info.Remaining;
+            await Post(Ku, "save", Secret + Ku);
+            Assert.AreEqual(remaining, settings.Backup.Info.Remaining);
+            await Post(Pk, "save", Secret + Pk);
+            await Until(() => settings.Primary.Info.Allowance == 200);
             var version = settings.Primary.Revision;
-            Assert.Contains("Прежний ключ сохранён", await Post(Pk, "save", Secret + "-wrong"));
+            Assert.Contains("без пробелов", await Post(Pk, "save", "bad key"));
             Assert.AreEqual(version, settings.Primary.Revision);
+            Assert.AreEqual(Secret + Pk, settings.Primary.ReadKeyForPanel());
             await Post(Pk, "save", Secret + Pk + "-new");
             Assert.AreNotEqual(version, settings.Primary.Revision);
+            await Until(() => settings.Primary.Info.Allowance == 200);
             await Post(Pk, "disable");
             Assert.IsNull(settings.Primary.Revision);
             Assert.IsTrue(settings.Primary.Info.Saved);
@@ -600,7 +610,7 @@ public sealed class MovieConnectionTests
             Assert.DoesNotContain(Secret, card);
             Assert.DoesNotContain("image.tmdb.org", card);
             Assert.DoesNotContain("yandex.net", card);
-            Assert.DoesNotContain("Фильмы с описанием", WebUtility.HtmlDecode(await client.GetStringAsync("/settings")));
+            Assert.DoesNotContain("Фильмы с описанием", WebUtility.HtmlDecode(await client.GetStringAsync("/settings/metadata")));
         }
         finally { await app.StopAsync(); }
 

@@ -1,0 +1,99 @@
+@page "/settings/metadata"
+@using Cinplex.Server.Metadata
+@model ProvidersModel
+@{
+    ViewData["Title"] = "Метаданные";
+    var services = Model.Services;
+    var main = services.FirstOrDefault(s => s.Enabled);
+}
+<div class="intro hero lens">
+    <div>
+        <a class="back accent" asp-page="/Settings"><svg aria-hidden="true"><use href="#next"/></svg>Настройки</a>
+        <h1>Метаданные</h1>
+        <p>Подключите один или несколько сервисов. Без ключей Cinplex определяет фильмы и серии по файлам.</p>
+    </div>
+</div>
+<div class="settings providers">
+    @foreach (var service in services)
+    {
+        var tmdb = service.Name == TmdbLookup.Source;
+        var pk = service.Name == MovieLookup.PK;
+        var failed = Model.ErrorFor == service.Name;
+        var checking = Model.Checks.ContainsKey(service.Name) || tmdb && Model.Checks.ContainsKey(TmdbImages.Source);
+        var saved = Request.Query["updated"] == service.Name;
+        var paused = service.Problem != null || !tmdb && service.Allowance > 0 && service.Remaining == 0;
+        var label = !service.Saved ? tmdb ? "Нет токена" : "Нет ключа" :
+            !service.Enabled ? "Отключено" : paused ? "Приостановлено" :
+            pk && service.Allowance == 0 ? "Уточняем лимит" : main == service ? "Основной источник" : "Резервный источник";
+        <details class="provider" id="provider-@service.Name" open="@(failed || checking || saved)">
+            <summary>
+                <strong>@CatalogModel.Provider(service.Name)</strong>
+                <span class="state @(!service.Enabled ? "" : paused ? "missing" : "ready")">@label</span>
+                <svg aria-hidden="true"><use href="#next"/></svg>
+                <span class="provider-note">@(tmdb ? "Фильмы, сериалы, постеры и кадры" :
+                    pk ? "Русские названия, обложки и фоны" : "Дополнительные сведения о фильмах и сериях")</span>
+            </summary>
+            <div class="provider-body">
+                @if (service.Enabled && (!pk || service.Allowance > 0))
+                {
+                    <p class="quota">@(pk ? $"Осталось около {service.Remaining} из {service.Allowance} запросов" :
+                        $"Запросов Cinplex за период · {(tmdb ? service.Requests : service.Allowance - service.Remaining)}") ·
+                        @(pk ? "Сброс" : "Новый период") @service.Reset.ToLocalTime().ToString("dd.MM в HH:mm")</p>
+                }
+                @if (service.Enabled && service.Problem is { } problem && !checking)
+                {
+                    <p class="missing">@ProvidersModel.Message(problem)
+                        @if (service.Resume is { } resume)
+                        {
+                            <span>Следующая попытка @resume.ToLocalTime().ToString("dd.MM в HH:mm").</span>
+                        }
+                    </p>
+                }
+                <partial name="_ProviderKey" model="service"/>
+                <div class="feedback" role="status">
+                    @if (failed)
+                    {
+                        <p class="missing" role="alert">@Model.Error</p>
+                    }
+                    else if (saved)
+                    {
+                        <p class="ready">Настройки сохранены.</p>
+                    }
+                    @if (checking)
+                    {
+                        @foreach (var check in Model.Checks)
+                        {
+                            <p class="@(check.Value == null ? "ready" : "missing")">
+                                @(check.Key == TmdbImages.Source ? "Изображения" : "API") ·
+                                @(check.Value is { } issue ? ProvidersModel.Message(issue) : "Проверка пройдена")
+                            </p>
+                        }
+                    }
+                </div>
+            </div>
+        </details>
+    }
+    <section class="connection translations">
+        <div>
+            <h2>Другие переводы названий</h2>
+            <p>Если сервисы не нашли фильм, отправлять русское название и год в Викиданные.</p>
+        </div>
+        <form method="post">
+            <input type="hidden" name="provider" value="@TranslationLookup.Source">
+            <button name="action" value="@(Model.UseTranslations ? "disable" : "enable")">@(Model.UseTranslations ? "Отключить" : "Включить")</button>
+        </form>
+    </section>
+    <div class="privacy">
+        <svg aria-hidden="true"><use href="#lock"/></svg>
+        <p>Сервисы получают названия, тип, год и идентификаторы. Файлы, пути и длительность остаются на компьютере. Ключи и адреса защищены учётной записью Windows.</p>
+    </div>
+    <div class="privacy credits">
+        <a href="https://www.themoviedb.org/" rel="noopener noreferrer" target="_blank"><img src="/tmdb.svg" alt="TMDB" width="56" height="41"></a>
+        <div>
+            <h2>О программе</h2>
+            <p lang="en">This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.</p>
+            <p>Другие источники сведений и изображений — ПоискКино и Kinopoisk API Unofficial.
+                Для сопоставления переводов используются Викиданные.</p>
+        </div>
+    </div>
+</div>

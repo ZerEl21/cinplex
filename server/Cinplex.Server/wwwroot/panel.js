@@ -1,12 +1,68 @@
 document.addEventListener("submit", event => {
     const form = event.target;
-    if (form.querySelector("button.scan")) {
-        event.preventDefault();
-        updateLibrary(form);
+    if (form.matches("[data-picker]")) {
+        form.querySelector("button").disabled = true;
     } else if (form.matches(".remove") &&
         !confirm("Убрать «" + form.dataset.path + "» из списка?\nФайлы на диске останутся на месте.")) {
         event.preventDefault();
     }
+});
+
+window.addEventListener("pageshow", () => {
+    const picker = document.querySelector("[data-picker] button");
+    if (picker) picker.disabled = false;
+});
+
+function parsePanel(html) {
+    const page = document.createElement("template");
+    page.innerHTML = html;
+    return page.content;
+}
+
+const refresh = document.getElementById("refresh-dialog");
+const options = refresh.querySelector("[data-refresh-content]");
+let refreshTimer;
+let refreshing = false;
+async function loadRefresh(form) {
+    if (refreshing) return;
+    refreshing = true;
+    clearTimeout(refreshTimer);
+    const focus = document.activeElement.id;
+    const link = document.querySelector(".refresh-link");
+    try {
+        if (form) form.querySelector("button").disabled = true;
+        const response = await fetch(form?.action ?? link.href, form ? { method: "POST", body: new FormData(form) } : {});
+        if (!response.ok) throw new Error();
+        const content = parsePanel(await response.text()).querySelector(".refresh-options");
+        if (!content) throw new Error();
+        options.replaceChildren(content);
+        if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
+        if (refresh.open && options.querySelector('[data-refresh-busy="true"]'))
+            refreshTimer = setTimeout(loadRefresh, 1500);
+    } catch {
+        options.textContent = "Нет ответа сервера. Откройте окно ещё раз, чтобы проверить состояние медиатеки.";
+    } finally {
+        refreshing = false;
+    }
+}
+
+function simpleClick(event) {
+    return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+}
+document.querySelector(".refresh-link").addEventListener("click", event => {
+    if (!simpleClick(event) || !refresh.showModal) return;
+    event.preventDefault();
+    options.textContent = "Проверяем состояние медиатеки…";
+    refresh.showModal();
+    loadRefresh();
+});
+refresh.addEventListener("close", () => clearTimeout(refreshTimer));
+refresh.addEventListener("click", event => {
+    if (event.target === refresh) refresh.close();
+});
+options.addEventListener("submit", event => {
+    event.preventDefault();
+    loadRefresh(event.target);
 });
 
 const updateForm = document.querySelector("[data-server-update]");
@@ -41,128 +97,160 @@ if (updateForm) {
 }
 
 // Ключ API не является паролем для входа в панель. В Chrome поле всегда текстовое.
-for (const form of document.querySelectorAll(".key-form")) {
+function setupProvider(provider) {
+    const form = provider.querySelector(".key-form");
     const field = form.querySelector(".provider-key");
+    const eye = form.querySelector(".show-key");
+    const label = eye.title;
+    const check = form.querySelector('[value="check"]');
+    const feedback = provider.querySelector(".feedback");
     const nativeMask = getComputedStyle(field).getPropertyValue("-webkit-text-security") !== "disc";
-    function reveal(visible) {
+    let pending;
+
+    function mask(visible) {
         field.classList.toggle("revealed", visible);
         if (nativeMask) field.type = visible ? "text" : "password";
+        eye.setAttribute("aria-pressed", String(visible));
+        eye.title = visible ? label.replace("Показать", "Скрыть") : label;
+        eye.setAttribute("aria-label", eye.title);
     }
-    reveal(false);
+    function hide() {
+        pending?.abort();
+        pending = null;
+        if (field.readOnly) field.value = "";
+        field.readOnly = false;
+        field.name = "key";
+        mask(false);
+    }
+    mask(false);
     for (const type of ["copy", "cut", "dragstart"]) {
         field.addEventListener(type, event => {
             if (!field.classList.contains("revealed")) event.preventDefault();
         });
     }
-
-    // У TMDB при первом подключении кнопка и адрес находятся вне формы токена.
-    const controls = Array.from(form.elements).filter(el => el.type !== "hidden");
-    const save = controls.find(el => el.matches('button[value="save"], button[value="saveApi"]'));
-    const error = form.querySelector("[role=alert]");
-    const button = form.querySelector(".show-key");
-    form.addEventListener("submit", async event => {
-        event.preventDefault();
-        if (field.disabled || field.readOnly || !save) return;
-        if (button) hide();
-        const body = new FormData(form);
-        body.set("action", save.value);
-        form.closest(".connection").querySelectorAll(":scope > [role=alert], :scope > [role=status]")
-            .forEach(message => message.remove());
-        error.hidden = true;
-        error.textContent = "";
-        for (const control of controls) control.disabled = true;
-        const text = save.textContent;
-        save.textContent = "Проверяем…";
-        try {
-            const response = await fetch("/settings", {
-                method: "POST", body, headers: { Accept: "application/json" }, redirect: "error", cache: "no-store"
-            });
-            if (!response.ok) throw new Error();
-            const result = await response.json();
-            if (result.updated) {
-                field.value = "";
-                location.assign("/settings?updated=" + encodeURIComponent(result.updated));
-                return;
-            }
-            error.textContent = result.error;
-        } catch {
-            error.textContent = "Не удалось получить ответ Cinplex Server. Проверьте, запущен ли сервер.";
-        } finally {
-            error.hidden = !error.textContent;
-            for (const control of controls) control.disabled = false;
-            save.textContent = text;
-        }
-    });
-    window.addEventListener("pagehide", () => { field.value = ""; });
-    if (!button) continue;
-
-    // Сохранённый ключ показываем только по запросу и исключаем из формы замены.
-    const label = button.textContent;
-    let pending;
-    function hide() {
-        pending?.abort();
-        pending = null;
-        if (field.readOnly) field.value = "";
-        reveal(false);
-        field.name = "key";
-        field.readOnly = false;
-        save.disabled = field.disabled;
-        button.textContent = label;
-        button.setAttribute("aria-pressed", "false");
-    }
-    button.hidden = false;
-    button.addEventListener("click", async () => {
+    provider.addEventListener("toggle", () => { if (!provider.open) hide(); });
+    provider.addEventListener("mask", hide);
+    eye.hidden = false;
+    const remove = provider.querySelector(".danger");
+    if (remove) remove.hidden = false;
+    eye.addEventListener("click", async () => {
         if (pending || field.classList.contains("revealed")) {
             hide();
             return;
         }
-        button.textContent = "Скрыть";
-        button.setAttribute("aria-pressed", "true");
-        if (field.value) {
-            reveal(true);
+        if (field.value || field.dataset.saved !== "true") {
+            mask(true);
+            field.focus();
             return;
         }
         const controller = new AbortController();
         pending = controller;
         field.readOnly = true;
         field.removeAttribute("name");
-        save.disabled = true;
         const body = new FormData(form);
         body.set("action", "show");
         try {
-            const response = await fetch("/settings", {
-                method: "POST",
-                body,
-                cache: "no-store",
-                redirect: "error",
-                signal: controller.signal
+            const response = await fetch(location.pathname, {
+                method: "POST", body, cache: "no-store", redirect: "error", signal: controller.signal
             });
             if (!response.ok || !response.headers.get("content-type")?.startsWith("text/plain"))
                 throw new Error();
             const value = await response.text();
             if (controller.signal.aborted) return;
-            reveal(true);
+            mask(true);
             field.value = value;
             field.select();
         } catch {
             if (!controller.signal.aborted) {
                 hide();
-                alert("Не удалось прочитать сохранённый ключ. Обновите страницу и повторите попытку.");
+                feedback.textContent = "Не удалось прочитать сохранённый ключ.";
             }
         } finally {
             if (pending === controller) pending = null;
         }
     });
-    const details = button.closest("details");
-    details.addEventListener("toggle", () => { if (!details.open) hide(); });
-    window.addEventListener("pagehide", hide);
-    document.addEventListener("visibilitychange", () => { if (document.hidden) hide(); });
-}
 
-// В ожидании обновляем саму страницу устройств. На других экранах
-// смена сети не должна прерывать ввод, поиск или чтение характеристик.
-const network = document.querySelector(".network");
-const indicator = network.querySelector(".state");
+    const resets = form.querySelectorAll(".reset-address");
+    function sync() {
+        for (const reset of resets) {
+            const input = document.getElementById(reset.getAttribute("aria-controls"));
+            reset.hidden = input.value === reset.dataset.default;
+        }
+        const dirty = [...form.querySelectorAll("input:not([type=hidden])")]
+            .some(input => !input.readOnly && input.value !== input.defaultValue);
+        form.querySelector('[value="save"]').disabled = !dirty;
+        if (check) check.disabled = dirty;
+        return dirty;
+    }
+    for (const reset of resets) {
+        reset.addEventListener("click", () => {
+            const input = document.getElementById(reset.getAttribute("aria-controls"));
+            input.value = reset.dataset.default;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.focus();
+        });
+    }
+    sync();
+    form.addEventListener("input", () => {
+        feedback.textContent = sync() ? "Сохраните изменения перед проверкой." : "";
+    });
+    provider.addEventListener("submit", async event => {
+        event.preventDefault();
+        const button = event.submitter;
+        if (!button || button.disabled) return;
+        if (button.dataset.confirm && !confirm(button.dataset.confirm)) return;
+        if (event.target !== form && sync() && !confirm("Отменить несохранённые изменения?")) return;
+        hide();
+        const body = new FormData(event.target, button);
+        const controls = provider.querySelectorAll("input, button");
+        for (const control of controls) control.disabled = true;
+        feedback.textContent = button.value === "check" ? "Проверяем подключение…" : "Сохраняем…";
+        try {
+            const response = await fetch(location.pathname, { method: "POST", body });
+            if (!response.ok) throw new Error();
+            const page = parsePanel(await response.text());
+            const updated = page.getElementById(provider.id);
+            if (!updated) throw new Error();
+            const error = updated.querySelector("[role=alert]");
+            if (error) {
+                feedback.replaceChildren(error);
+                feedback.scrollIntoView({ block: "nearest" });
+                return;
+            }
+            for (const other of document.querySelectorAll(".provider")) {
+                if (other !== provider)
+                    other.querySelector("summary").replaceWith(page.getElementById(other.id).querySelector("summary"));
+            }
+            updated.open = provider.open;
+            provider.replaceWith(updated);
+            setupProvider(updated);
+            if (updated.open) {
+                const target = updated.querySelector('button:enabled[value="' + button.value + '"]') ??
+                    updated.querySelector('[value="check"]') ?? updated.querySelector("summary");
+                target.focus({ preventScroll: true });
+                updated.querySelector(".feedback").scrollIntoView({ block: "nearest" });
+            }
+        } catch {
+            feedback.textContent = "Нет ответа Cinplex Server. Проверьте, запущен ли сервер.";
+        } finally {
+            if (provider.isConnected) {
+                for (const control of controls) control.disabled = false;
+                sync();
+            }
+        }
+    });
+}
+for (const provider of document.querySelectorAll(".provider")) setupProvider(provider);
+function maskKeys() {
+    for (const provider of document.querySelectorAll(".provider")) provider.dispatchEvent(new Event("mask"));
+}
+window.addEventListener("pagehide", () => {
+    maskKeys();
+    for (const field of document.querySelectorAll(".provider-key")) field.value = "";
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden) maskKeys(); });
+
+const indicator = document.querySelector("[data-tv-status]");
 const devicePage = document.querySelector("[data-devices]");
 async function updateNetwork() {
     try {
@@ -170,26 +258,23 @@ async function updateNetwork() {
         const response = await fetch("/tv-status");
         if (!response.ok) throw new Error();
         const status = await response.json();
-        if (devicePage && indicator.textContent !== status.label) {
-            location.reload();
-            return;
+        if (devicePage && devicePage.dataset.devices !== status.label) location.reload();
+        if (indicator) {
+            indicator.textContent = status.label;
+            indicator.className = "state " + status.style;
         }
-        if (indicator.textContent !== status.label) indicator.textContent = status.label;
-        indicator.className = "state " + status.style;
-        network.title = status.detail;
-        const detail = document.querySelector("[data-tv-detail]");
-        if (detail) detail.textContent = status.detail;
     } catch {
-        indicator.className = "state missing";
-        indicator.textContent = "Нет связи с сервером";
-        network.title = "Проверьте, запущен ли Cinplex Server.";
+        if (indicator) {
+            indicator.className = "state missing";
+            indicator.textContent = "Нет связи с сервером";
+        }
     } finally {
         setTimeout(updateNetwork, 5000);
     }
 }
 if (document.querySelector("[data-waiting-for-tv]"))
     setTimeout(() => location.reload(), 2500);
-else
+else if (indicator || devicePage)
     setTimeout(updateNetwork, 5000);
 
 let timer;
@@ -204,8 +289,29 @@ for (const img of document.querySelectorAll(artworkSelector)) {
     if (img.complete && !img.naturalWidth) hideMissingImage(img);
 }
 
-// Ручной запуск и опрос обновляют один и тот же список без перехода на новую страницу.
-async function updateLibrary(form) {
+document.addEventListener("click", event => {
+    if (!event.target.closest(".seasons details"))
+        document.querySelector(".seasons details[open]")?.removeAttribute("open");
+});
+document.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    const menu = document.querySelector(".seasons details[open]");
+    if (menu) {
+        menu.open = false;
+        menu.querySelector("summary").focus();
+    }
+});
+
+// Ссылки сохраняют адрес для открытия в новой вкладке. В текущей вкладке
+// меняем только содержимое карточки, удерживая выбранную строку на месте.
+document.addEventListener("click", event => {
+    const link = event.target.closest(".catalog .video, .seasons nav a");
+    if (!link || !simpleClick(event)) return;
+    event.preventDefault();
+    updateLibrary(link);
+});
+
+async function updateLibrary(selection) {
     const list = document.querySelector("[data-library]");
     if (!list) return;
 
@@ -214,20 +320,16 @@ async function updateLibrary(form) {
     const current = new AbortController();
     request = current;
     try {
-        if (!form && document.hidden) return;
-        if (!form && !document.querySelector('[data-busy="true"]')) {
+        if (!selection && document.hidden) return;
+        if (!selection && !document.querySelector('[data-busy="true"]')) {
             const version = await fetch("/library-version", { signal: current.signal });
             if (!version.ok || await version.text() === list.dataset.revision) return;
         }
-        const url = new URL(form?.action ?? location.href);
-        const season = list.querySelector(".seasons [aria-current]");
-        if (season && !form && !url.searchParams.has("season"))
-            url.searchParams.set("season", new URL(season.href).searchParams.get("season"));
-        const response = await fetch(url, {
-            method: form ? "POST" : "GET",
-            body: form ? new FormData(form) : null,
-            signal: current.signal
-        });
+        const url = new URL(selection?.href ?? location.href);
+        const season = list.querySelector(".seasons")?.dataset.season;
+        if (season && !selection && !url.searchParams.has("season"))
+            url.searchParams.set("season", season);
+        const response = await fetch(url, { signal: current.signal });
         if (response.status === 404) {
             location.replace(list.dataset.index ?? "/videos");
             return;
@@ -235,17 +337,17 @@ async function updateLibrary(form) {
         if (!response.ok) throw new Error(response.statusText);
 
         // В шаблоне браузер не загружает картинки заново до сверки с текущей страницей.
-        const page = document.createElement("template");
-        page.innerHTML = await response.text();
+        const page = parsePanel(await response.text());
         if (current.signal.aborted) return;
-        const updated = page.content.querySelector("[data-library]");
+        const updated = page.querySelector("[data-library]");
         if (!updated) throw new Error("Список не найден");
-        if (!form && response.redirected && list.dataset.index === "/movies")
+        if (selection)
+            history.replaceState(history.state, "", response.redirected ? response.url : url.pathname + url.search);
+        else if (response.redirected && list.dataset.index === "/movies")
             history.replaceState(history.state, "", response.url + location.hash);
-        if (list.dataset.index) document.title = page.content.querySelector("title").textContent;
+        if (list.dataset.index) document.title = page.querySelector("title").textContent;
 
         const focused = document.activeElement;
-        const scanFocused = focused.matches("button.scan");
         const link = focused.closest("a");
         const button = focused.closest("button");
 
@@ -253,18 +355,23 @@ async function updateLibrary(form) {
         // Запоминаем строку у верхнего края. Новые названия и характеристики
         // выше неё не должны сдвигать читаемый фрагмент списка.
         const video = list.querySelector('.video[aria-expanded="true"]');
-        const rows = ".tree-row, .entry[id], .movie, .group-heading[id], #disc, #seasons";
+        const rows = ".tree-row, .entry[id], .series-row, .movie, .group-heading[id], #disc, #seasons";
         const first = [...list.querySelectorAll(rows)]
             .find(row => row.getBoundingClientRect().bottom > 0);
-        const active = focused.closest(rows);
+        const active = selection?.closest(".video, .seasons") ?? focused.closest(rows);
         const anchor = active && active.getBoundingClientRect().bottom > 0 && active.getBoundingClientRect().top < innerHeight
             ? active : video && video.getBoundingClientRect().top <= 20 &&
                 list.querySelector(".technical")?.getBoundingClientRect().bottom > 0 ? video : first;
         const offset = anchor?.getBoundingClientRect().top;
-        const expanded = list.querySelector(".disc-panel details")?.open;
-        const details = updated.querySelector(".disc-panel details");
-        if (expanded !== undefined && details) details.open = expanded;
-        const offsets = [".disc-scroll", ".playlist-list", ".track-scroll"].flatMap(selector => {
+        if (!selection) {
+            for (const selector of [".disc-panel > details", ".track-group", ".seasons details"]) {
+                const before = list.querySelectorAll(selector);
+                updated.querySelectorAll(selector).forEach((details, i) => {
+                    if (before[i]) details.open = before[i].open;
+                });
+            }
+        }
+        const offsets = selection ? [] : [".disc-scroll", ".playlist-list", ".track-scroll"].flatMap(selector => {
             const after = updated.querySelectorAll(selector);
             return [...list.querySelectorAll(selector)].map((pane, i) => [after[i], pane.scrollLeft, pane.scrollTop, pane === focused]);
         });
@@ -288,25 +395,22 @@ async function updateLibrary(form) {
             pane?.scrollTo(left, top);
             if (restoreFocus) pane?.focus({ preventScroll: true });
         }
-        if (scanFocused) {
-            const selector = focused.id === "refresh-metadata" ? "#refresh-metadata" : "button.scan";
-            updated.querySelector(selector)?.focus({ preventScroll: true });
+        if (selection && focused === selection) {
+            const target = selection.id ? document.getElementById(selection.id) : updated.querySelector(".seasons summary");
+            target?.focus({ preventScroll: true });
         }
         else if (list.contains(focused)) {
             let target = focused.id ? document.getElementById(focused.id) : null;
             if (!target && link) target = [...updated.querySelectorAll("a")].find(a => a.href === link.href);
             if (button) target = [...updated.querySelectorAll("button")].find(b => b.form?.action === button.form?.action);
-            if (focused.matches("summary")) target = updated.querySelector("summary");
+            if (focused.matches("summary")) target = updated.querySelectorAll("summary")[[...list.querySelectorAll("summary")].indexOf(focused)];
             target?.focus({ preventScroll: true });
         }
         const next = anchor && (offset <= 100 || anchor === active) && document.getElementById(anchor.id);
         if (next) window.scrollBy(0, next.getBoundingClientRect().top - offset);
         else window.scrollTo(window.scrollX, position);
     } catch {
-        if (form && !current.signal.aborted)
-            alert(form.querySelector("#refresh-metadata")
-                ? "Не удалось получить ответ сервера. Обновите страницу и проверьте состояние обновления метаданных."
-                : "Не удалось получить ответ сервера. Обновите страницу и проверьте состояние сканирования.");
+        if (selection && !current.signal.aborted) location.assign(selection.href);
     } finally {
         if (request === current) {
             request = null;

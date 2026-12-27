@@ -60,14 +60,6 @@ public sealed class VideosModel(ScanQueue scans, LibraryStore library) : Library
         return OnGet(source, directory);
     }
 
-    public IActionResult OnPostScan(long? source, long? directory, string? playlist, long? video, long? episode)
-    {
-        if (!ModelState.IsValid)
-            return BadRequest();
-        scans.Schedule(source);
-        return RedirectToPage(new { source, directory, playlist, video, episode, q = SearchTerm });
-    }
-
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
 
     internal static string Rate(long? bits) => bits switch

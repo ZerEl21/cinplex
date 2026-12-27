@@ -52,19 +52,37 @@ public sealed class LocalServerTests
         await using var server = LocalServer.Build(folders.Data, _ =>
         {
             pickerCalls++;
-            return Task.FromResult<string?>(path);
+            return Task.FromResult(pickerCalls == 1 ? null : path);
         });
         await server.StartAsync();
         using var client = new HttpClient { BaseAddress = new Uri(server.Urls.Single()) };
-        var html = await client.GetStringAsync("/");
+        async Task<string> StartPage()
+        {
+            using var home = await client.GetAsync("/");
+            Assert.AreEqual("/settings", home.RequestMessage?.RequestUri?.AbsolutePath);
+            var body = WebUtility.HtmlDecode(await home.Content.ReadAsStringAsync());
+            Assert.Contains("<h1>Настройки</h1>", body);
+            return body;
+        }
+        var settingsPage = await StartPage();
+        Assert.Contains("Добавить первую папку", settingsPage);
+        foreach (var route in new[] { "/settings/library", "/settings/metadata", "/devices", "/diagnostics", "/settings/updates" })
+            Assert.Contains($"href=\"{route}\"", settingsPage);
+        Assert.DoesNotContain("provider-key", settingsPage);
+        Assert.DoesNotContain("data-server-update", settingsPage);
+        const string page = "/settings/library";
+        var html = await client.GetStringAsync(page);
+        Assert.DoesNotContain("FolderPath", html);
+        Assert.Contains("Добавить папку", html);
         Assert.Contains("Папок пока нет", html);
         Assert.Contains(".primary", await client.GetStringAsync("/panel.css"));
         using var database = await client.GetAsync("/cinplex.db");
         Assert.AreEqual(HttpStatusCode.NotFound, database.StatusCode);
 
-        foreach (var handler in new[] { "Browse", "Add", "SetEnabled", "Remove", "Scan", "RefreshMetadata", "Interval" })
+        static string Route(string handler) => (handler is "RefreshMetadata" or "Scan" ? "/refresh" : page) + "?handler=" + handler;
+        foreach (var handler in new[] { "Add", "SetEnabled", "Remove", "Scan", "RefreshMetadata", "Interval" })
         {
-            using var invalid = await client.PostAsync("/?handler=" + handler, null);
+            using var invalid = await client.PostAsync(Route(handler), null);
             Assert.AreEqual(HttpStatusCode.BadRequest, invalid.StatusCode);
         }
         Assert.AreEqual(0, pickerCalls);
@@ -75,7 +93,7 @@ public sealed class LocalServerTests
         {
             var form = fields.ToDictionary(field => field.Name, field => field.Value);
             form["__RequestVerificationToken"] = token;
-            using var response = await client.PostAsync("/?handler=" + handler, new FormUrlEncodedContent(form));
+            using var response = await client.PostAsync(Route(handler), new FormUrlEncodedContent(form));
             response.EnsureSuccessStatusCode();
             return WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
         }
@@ -90,20 +108,23 @@ public sealed class LocalServerTests
         Assert.Contains("value=\"12\"", await Submit("Interval", ("hours", "12")));
         Assert.AreEqual(12, new FolderStore(folders.Data).ScanIntervalHours);
         var revision = await client.GetStringAsync("/library-version");
-        var preview = await Submit("Browse");
+        var cancelled = await Submit("Add", ("FolderPath", path));
         Assert.AreEqual(1, pickerCalls);
-        Assert.Contains(path, preview);
-        Assert.Contains("Папок пока нет", preview);
-        var added = await Submit("Add", ("FolderPath", path));
+        Assert.Contains("Папок пока нет", cancelled);
+        Assert.IsEmpty(settings.List());
+        var added = await Submit("Add");
+        Assert.AreEqual(2, pickerCalls);
         Assert.Contains(path, added);
-        Assert.Contains("Обновить метаданные", added);
-        Assert.Contains("Подключите сервис метаданных", await Submit("RefreshMetadata"));
-        Assert.Contains("Доступна", await WaitForScan(client, "/"));
+        Assert.HasCount(1, settings.List());
+        Assert.DoesNotContain("Добавить первую папку", await StartPage());
+        Assert.Contains("Обновить медиатеку", added);
+        Assert.Contains("Подключить сервис метаданных", await Submit("RefreshMetadata"));
+        Assert.Contains("Доступна", await WaitForScan(client, page));
         Assert.AreNotEqual(revision, await client.GetStringAsync("/library-version"));
         var disabled = await Submit("SetEnabled", ("id", "1"), ("enabled", "false"));
         Assert.Contains("Отключена", disabled);
         await Submit("SetEnabled", ("id", "1"), ("enabled", "true"));
-        Assert.Contains("Доступна", await WaitForScan(client, "/"));
+        Assert.Contains("Доступна", await WaitForScan(client, page));
         var empty = await Submit("Remove", ("id", "1"));
         Assert.Contains("Папок пока нет", empty);
         Assert.IsTrue(Directory.Exists(path));
@@ -153,7 +174,7 @@ public sealed class LocalServerTests
                 Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode, url);
             }
 
-            var action = page + "&handler=Scan";
+            var action = "/refresh?handler=Scan";
             using var invalid = await client.PostAsync(action, null);
             Assert.AreEqual(HttpStatusCode.BadRequest, invalid.StatusCode);
             File.WriteAllText(Path.Combine(path, "Интервью.mp4"), "extra");
@@ -161,7 +182,7 @@ public sealed class LocalServerTests
             using var rescan = await client.PostAsync(action, new FormUrlEncodedContent(
                 new Dictionary<string, string> { ["__RequestVerificationToken"] = token }));
             rescan.EnsureSuccessStatusCode();
-            Assert.AreEqual(page, rescan.RequestMessage?.RequestUri?.PathAndQuery);
+            Assert.AreEqual("/refresh", rescan.RequestMessage?.RequestUri?.PathAndQuery);
             Assert.Contains("Интервью.mp4", await WaitForScan(client, page));
             store.SetEnabled(1, false);
             using var disabled = await client.GetAsync(page);
@@ -231,10 +252,10 @@ public sealed class LocalServerTests
             reset.EnsureSuccessStatusCode();
             Assert.IsNull(library.Browse(1)!.Disc!.ManualNumber);
             disc.Write("00800", ("00003", 0, 81_000_000));
-            using var scan = await client.PostAsync(discPage + "&playlist=00800&handler=Scan", Choice("00800"));
+            using var scan = await client.PostAsync("/refresh?handler=Scan", Choice("00800"));
             scan.EnsureSuccessStatusCode();
-            Assert.AreEqual(discPage + "&playlist=00800", scan.RequestMessage?.RequestUri?.PathAndQuery);
-            await WaitForScan(client, discPage);
+            Assert.AreEqual("/refresh", scan.RequestMessage?.RequestUri?.PathAndQuery);
+            await WaitForScan(client, discPage + "&playlist=00800");
             using var stale = await client.PostAsync(choose, Choice("00800"));
             Assert.AreEqual(HttpStatusCode.Conflict, stale.StatusCode);
             Assert.IsNull(library.Browse(1)!.Disc!.ManualNumber);

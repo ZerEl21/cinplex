@@ -15,6 +15,7 @@ internal sealed partial class MovieProvider
         internal DateTime? Until => until;
     }
 
+    private const int UnofficialBudget = 500;
     private readonly HttpClient http;
     private readonly TimeSpan interval;
     private readonly SemaphoreSlim sending = new(1, 1);
@@ -33,10 +34,9 @@ internal sealed partial class MovieProvider
         var changing = replace || address != null;
         if (address != null && !IsTmdb)
             return Problem.Address;
-        if (replace && (replacement!.Length < 1 || replacement.Length > (IsTmdb ? 4096 : 512) ||
-            replacement.Any(c => c is < '!' or > '~')))
+        if (replace && !ValidKey(replacement!))
             return Problem.Key;
-        if (!replace && !current.Enabled && address == null)
+        if (!replace && current.Secret == null)
             return Problem.Changed;
         await sending.WaitAsync(token);
         try
@@ -85,7 +85,7 @@ internal sealed partial class MovieProvider
             {
                 if (data.GetProperty("kinopoiskId").GetInt64() != 301)
                     throw new JsonException();
-                limit = 500;
+                limit = UnofficialBudget;
                 var budget = state.At(Now);
                 remaining = same ? Math.Max(0, budget.Remaining - 1) : limit - 1;
                 reset = same ? budget.Reset : Now.AddDays(1);
@@ -104,7 +104,12 @@ internal sealed partial class MovieProvider
         catch (RequestFailure error)
         {
             if (!changing)
-                Pause(current.Version, error);
+            {
+                // На запросе лимита даже 400 и 404 требуют паузы перед автоповтором.
+                var invalidQuota = Primary && current.Allowance == 0 &&
+                    error.Code is Problem.InvalidRequest or Problem.Missing or Problem.Pagination;
+                Pause(current.Version, invalidQuota ? new(Problem.InvalidResponse) : error);
+            }
             return error.CheckCode;
         }
         catch (CryptographicException)
@@ -115,6 +120,8 @@ internal sealed partial class MovieProvider
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or FormatException or InvalidOperationException)
         {
+            if (!changing && Primary && current.Allowance == 0)
+                Pause(current.Version, new(Problem.InvalidResponse));
             return Problem.InvalidResponse;
         }
         finally { sending.Release(); }

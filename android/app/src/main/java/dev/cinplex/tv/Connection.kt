@@ -287,7 +287,7 @@ internal fun Connection(exit: () -> Unit) {
             manual -> {
                 Heading("Адрес сервера")
                 if (paired) {
-                    Explanation("Адрес в Cinplex Server на ПК — «Настройки» → «Подключение и устройства ТВ».")
+                    Explanation("Адрес в Cinplex Server на ПК — «Настройки» → «Подключение ТВ».")
                 } else {
                     PairingSteps("введите адрес с экрана ПК и нажмите «Подключиться»")
                 }
@@ -396,7 +396,7 @@ private fun PairingSteps(tvAction: String) {
     Text(
         buildAnnotatedString {
             withStyle(emphasis) { append("1. На ПК") }
-            append(" в Cinplex Server откройте «Настройки» → «Подключение и устройства ТВ» и нажмите ")
+            append(" в Cinplex Server откройте «Настройки» → «Подключение ТВ» и нажмите ")
             withStyle(emphasis) { append("«Добавить устройство»") }
             append(".\n")
             withStyle(emphasis) { append("2. На ТВ") }

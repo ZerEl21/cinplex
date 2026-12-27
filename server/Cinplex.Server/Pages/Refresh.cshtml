@@ -1,0 +1,94 @@
+@page "/refresh"
+@model RefreshModel
+@{
+    ViewData["Title"] = "Обновить медиатеку";
+    var progress = Model.Progress;
+    var busy = Model.Sources.Any(s => s.Status?.Busy != false);
+    var issues = Model.Sources.Count(s => s.Status?.State is ScanState.Unavailable or ScanState.Failed or ScanState.Partial);
+    var last = Model.Sources.Max(s => s.Status?.CheckedUtc);
+}
+<div class="refresh-options" data-refresh-busy="@(busy ? "true" : "false")">
+    <h1>Обновить медиатеку</h1>
+    @if (Model.Sources.Length == 0)
+    {
+        <p>Сначала добавьте папку с видео или включите одну из сохранённых.</p>
+        <a class="primary" asp-page="/Index">Перейти в медиатеку</a>
+    }
+    else
+    {
+        <div>
+            <form method="post" asp-page-handler="Scan">
+                <button class="primary" id="refresh-files" disabled="@busy">
+                    <svg aria-hidden="true"><use href="#folder"/></svg>Найти новые файлы
+                </button>
+            </form>
+            <p>Если видео не появилось после загрузки, сервер проверит все папки и распознает новые и изменённые файлы.</p>
+            @if (busy)
+            {
+                <p class="state running" role="status">Проверяем папки и читаем характеристики видео…</p>
+            }
+            else if (issues > 0)
+            {
+                <a class="missing" asp-page="/Index">Проверены не все папки. Посмотреть в медиатеке</a>
+            }
+            else if (last.HasValue)
+            {
+                <p class="scan-info">Последняя проверка · @last.Value.ToLocalTime().ToString("dd.MM в HH:mm:ss")</p>
+            }
+        </div>
+        <div>
+            <form method="post" asp-page-handler="RefreshMetadata">
+                <button id="refresh-metadata" disabled="@(progress.Busy || !progress.Connected)">
+                    <svg aria-hidden="true"><use href="#posters"/></svg>Обновить названия и постеры
+                </button>
+            </form>
+            <p>Если файл уже есть в «Видео», а название или постер не нашлись, повторите поиск по всей медиатеке. Это расходует лимиты сервисов.</p>
+            <div class="scan-info metadata-progress" role="status" data-refresh-busy="@(progress.Busy ? "true" : "false")">
+                @if (!progress.Connected)
+                {
+                    <a asp-page="/Providers">Подключить сервис метаданных</a>
+                }
+                else if (Model.NothingToRefresh)
+                {
+                    <span>Пока нет фильмов и сериалов для обновления</span>
+                }
+                else if (progress.Total > 0)
+                {
+                    <span>@(progress.Pending > 0 ? "Обновляем карточки" : "Проверка карточек завершена")</span>
+                    <span>Обработано @(progress.Total - progress.Pending) из @progress.Total</span>
+                    <span>Обновлено @progress.Updated</span>
+                    @if (progress.Ambiguous > 0)
+                    {
+                        <span>Неоднозначных совпадений @progress.Ambiguous</span>
+                    }
+                    @if (progress.Missed > 0)
+                    {
+                        <span>Без совпадения @progress.Missed</span>
+                    }
+                    @if (progress.Skipped > 0)
+                    {
+                        <span>Пропущено после изменения каталога @progress.Skipped</span>
+                    }
+                    @if (progress.ArtworkPending > 0)
+                    {
+                        <span>Проверяем изображения, осталось карточек @progress.ArtworkPending</span>
+                    }
+                    @if (progress.ArtworkRetryUtc is { } retry)
+                    {
+                        <span>@(retry > DateTime.UtcNow
+                            ? $"Повторная проверка изображений в фоне с {retry.ToLocalTime():dd.MM HH:mm:ss}"
+                            : "Повторно проверяем изображения в фоне")</span>
+                    }
+                    @if (progress.Pending > 0 && progress.Limited)
+                    {
+                        <span>Часть запросов ждёт восстановления квоты</span>
+                    }
+                    else if (progress.Pending > 0 && progress.Retry)
+                    {
+                        <span>Часть запросов отложена, проверьте подключения</span>
+                    }
+                }
+            </div>
+        </div>
+    }
+</div>

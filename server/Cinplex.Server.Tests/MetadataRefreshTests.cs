@@ -29,14 +29,14 @@ public sealed partial class TmdbTests
             await Until(() => index.Sql("SELECT 1 FROM artwork_jobs WHERE selection_version >= 3 AND failures = 0") is 1L);
             api.Requests.Clear();
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-            var html = await client.GetStringAsync("/");
+            var html = await client.GetStringAsync("/refresh");
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
-            using var result = await client.PostAsync("/?handler=RefreshMetadata",
+            using var result = await client.PostAsync("/refresh?handler=RefreshMetadata",
                 new FormUrlEncodedContent(new Dictionary<string, string> { ["__RequestVerificationToken"] = token }));
             result.EnsureSuccessStatusCode();
             var store = new MetadataStore(index.Store, Tm);
             await Until(() => store.Progress() is { Busy: false, Updated: 1 });
-            var done = WebUtility.HtmlDecode(await client.GetStringAsync("/"));
+            var done = WebUtility.HtmlDecode(await client.GetStringAsync("/refresh"));
             Assert.Contains("Обработано 1 из 1", done);
             Assert.Contains("Обновлено 1", done);
             Assert.AreEqual(1, api.Requests.Count(r => r.Path.Contains("/search/movie")));
@@ -46,7 +46,7 @@ public sealed partial class TmdbTests
             index.Sql($"""
                 UPDATE artwork_jobs SET manual_utc = {DateTime.UtcNow.Ticks}, failures = 1, next_utc = {retry.Ticks};
                 """);
-            var deferred = WebUtility.HtmlDecode(await client.GetStringAsync("/"));
+            var deferred = WebUtility.HtmlDecode(await client.GetStringAsync("/refresh"));
             Assert.Contains("Обработано 1 из 1", deferred);
             Assert.Contains("Обновлено 1", deferred);
             Assert.Contains($"Повторная проверка изображений в фоне с {retry.ToLocalTime():dd.MM HH:mm:ss}", deferred);
@@ -57,7 +57,7 @@ public sealed partial class TmdbTests
 
             // После повторного разбора имени старая запись могла выбыть из каталога.
             index.Sql("UPDATE metadata_inputs SET active = 0; UPDATE metadata_refresh SET state = 'Searching'");
-            var skipped = WebUtility.HtmlDecode(await client.GetStringAsync("/"));
+            var skipped = WebUtility.HtmlDecode(await client.GetStringAsync("/refresh"));
             Assert.Contains("Пропущено после изменения каталога 1", skipped);
             Assert.DoesNotContain("Без совпадения", skipped);
             Assert.DoesNotContain("Повторная проверка изображений", skipped);

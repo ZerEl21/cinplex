@@ -6,195 +6,206 @@
     var source = Model.Current;
     var tree = Model.Tree;
 }
-<div class="intro hero archive">
-    <div>
-        <h1>Видео</h1>
-        <p>Откройте папку или диск Blu-ray. Нажмите на видео, чтобы посмотреть характеристики и дорожки.</p>
-    </div>
-</div>
-<section class="library" data-library data-revision="@Model.Revision">
-    <div class="heading">
-        @if (source is null)
-        {
-            <h2>Источники <span>@Model.Sources.Count</span></h2>
-        }
-        else
-        {
-            <nav class="crumbs" aria-label="Путь к папке">
-                <a asp-page="/Videos">Видео</a>
-                <svg aria-hidden="true"><use href="#next"/></svg>
-                @if (tree is null || tree.Trail.Count == 1)
-                {
-                    <strong>@source.Name</strong>
-                }
-                else
-                {
-                    <a asp-page="/Videos" asp-route-source="@source.Folder.Id">@source.Name</a>
-                    @foreach (var folder in tree.Trail.Skip(1))
-                    {
-                        <svg aria-hidden="true"><use href="#next"/></svg>
-                        @if (folder == tree.Trail[^1])
-                        {
-                            <strong>@folder.Name</strong>
-                        }
-                        else
-                        {
-                            <a asp-page="/Videos" asp-route-source="@source.Folder.Id" asp-route-directory="@folder.Id">@folder.Name</a>
-                        }
-                    }
-                }
-            </nav>
-        }
-        @if (Model.Sources.Count > 0)
-        {
-            <form method="post" asp-page-handler="Scan" asp-route-source="@source?.Folder.Id"
-                  asp-route-playlist="@Model.Preview?.Number"
-                  asp-route-video="@Model.SelectedVideo" asp-route-episode="@Model.Episode" asp-route-q="@Model.SearchTerm"
-                  asp-route-directory="@(tree?.Trail.Count > 1 ? tree.Trail[^1].Id : null)">
-                <button class="scan" title="@(source is null ? "Проверить все источники" : "Проверить весь источник")">
-                    <svg aria-hidden="true"><use href="#refresh"/></svg>Сканировать
-                </button>
-            </form>
-        }
-    </div>
-    @if (source is null)
-    {
-        @if (Model.Sources.Count == 0)
-        {
-            <div class="empty">
-                <svg aria-hidden="true"><use href="#folder"/></svg>
-                <strong>Нет подключённых папок</strong>
-                <a class="accent" asp-page="/Index">Добавить или включить папку</a>
-            </div>
-        }
-        @foreach (var item in Model.Sources)
-        {
-            <a class="entry" id="source-@item.Folder.Id" asp-page="/Videos" asp-route-source="@item.Folder.Id">
-                <div class="source">
-                    <svg aria-hidden="true"><use href="#folder"/></svg>
-                    <div>
-                        <strong>@item.Name</strong>
-                        <div class="location">@item.Folder.Path</div>
-                        <partial name="_ScanInfo" model="item" />
-                    </div>
-                </div>
-                <partial name="_State" model="item" />
-                <svg aria-hidden="true"><use href="#next"/></svg>
+<div data-library data-revision="@Model.Revision">
+@if (source != null && tree != null && tree.Children.FirstOrDefault(e => e.Id == Model.SelectedVideo) is { } file)
+{
+    <div class="intro hero archive">
+        <div>
+            <a class="back accent" asp-page="/Videos" asp-route-source="@source.Folder.Id" asp-route-q="@Model.SearchTerm"
+               asp-route-directory="@(tree.Trail.Count > 1 ? tree.Trail[^1].Id : null)"
+               asp-route-playlist="@Model.Preview?.Number" asp-fragment="row-@file.Id">
+                <svg aria-hidden="true"><use href="#next"/></svg>@(tree.Trail.Count > 1 ? tree.Trail[^1].Name : source.Name)
             </a>
-        }
-    }
-    else
-    {
-        <div class="summary">
-            <partial name="_State" model="source" />
-            <partial name="_ScanInfo" model="source" />
+            <h1>Сведения о файле</h1>
         </div>
-        @if (tree?.Trail.FirstOrDefault(entry => entry.Unreadable) is { } problem)
-        {
-            <p class="notice">Не удалось прочитать папку «@problem.Name». Здесь видны только сохранённые данные.</p>
-        }
-        else if (source.Status?.State is ScanState.Unavailable or ScanState.Failed or ScanState.Partial)
-        {
-            <p class="notice">Часть данных могла устареть. После подключения диска сервер проверит папку автоматически.</p>
-        }
-        @if (tree?.Trail[^1].Kind == EntryKind.BluRay)
-        {
-            <partial name="_BluRay" model="Model" />
-        }
-        @if (tree is null || tree.Children.Count == 0)
-        {
-            <div class="empty">
-                <svg aria-hidden="true"><use href="#film"/></svg>
-                <strong>@(source.Status?.Busy == true ? "Идёт сканирование…" :
-                    tree is null || tree.Trail.Any(item => item.Unreadable) ? "Нет сохранённых данных" : "Здесь нет папок и видео")</strong>
-            </div>
-        }
-        else
-        {
-            @foreach (var entry in tree.Children)
+    </div>
+    <section class="library file-detail" id="video-@file.Id" data-variant-id="@file.VariantId" data-busy="@(source.Status?.Busy == true ? "true" : "false")">
+        <div class="heading">
+            <h2>@file.Name</h2>
+            @if (file.VariantId is long variant && tree.Cards.TryGetValue(variant, out var target))
             {
-                <div class="tree-row" data-variant-id="@entry.VariantId" id="row-@entry.Id">
-                    @if (entry.IsDirectory)
+                <partial name="_CardLink" model="(target, variant, file.Id, Model.SearchTerm)" />
+            }
+        </div>
+        <div class="summary">
+            <span class="size">@VideosModel.FileSize(file.Size!.Value)</span>
+            <partial name="_Progress" model="file" />
+            @if (file.Video is { } info)
+            {
+                <partial name="_VideoSummary" model="info" />
+            }
+            @if (file.Video == null || file.Issue == ProbeIssue.Waiting)
+            {
+                <span>@(file.Video == null ? VideosModel.AnalysisMessage(file.Issue, source.Status) : "Предварительные данные · идёт запись")</span>
+            }
+        </div>
+        @if (source.Status?.State is ScanState.Unavailable or ScanState.Failed or ScanState.Partial)
+        {
+            <p class="notice">Папка недоступна или проверена не полностью. Сведения могли устареть.</p>
+        }
+        @if (file.Tracks != null)
+        {
+            <partial name="_Video" model="file" />
+        }
+    </section>
+}
+else
+{
+    <div class="intro hero archive">
+        <div>
+            <h1>Видео</h1>
+            <p>Все файлы из подключённых папок. Выберите видео, чтобы посмотреть его дорожки и характеристики.</p>
+        </div>
+    </div>
+    <section class="library">
+        <div class="heading">
+            @if (source is null)
+            {
+                <h2>Папки <span>@Model.Sources.Count</span></h2>
+            }
+            else
+            {
+                <nav class="crumbs" aria-label="Путь к папке">
+                    <a asp-page="/Videos">Видео</a>
+                    <svg aria-hidden="true"><use href="#next"/></svg>
+                    @if (tree is null || tree.Trail.Count == 1)
                     {
-                        var disc = entry.Kind == EntryKind.BluRay;
-                        <a class="entry" asp-page="/Videos" asp-route-source="@source.Folder.Id" asp-route-directory="@entry.Id">
-                            <div class="source">
-                                <svg aria-hidden="true"><use href="@(disc ? "#disc-icon" : "#folder")"/></svg>
-                                <div>
-                                    <strong>@entry.Name</strong>
-                                    <partial name="_Progress" model="entry" />
-                                    @if (entry.Unreadable)
-                                    {
-                                        <div class="missing">Не удалось прочитать папку</div>
-                                    }
-                                </div>
-                            </div>
-                            @if (disc)
-                            {
-                                <span class="badge">Blu-ray</span>
-                            }
-                            <svg aria-hidden="true"><use href="#next"/></svg>
-                        </a>
-                    }
-                    else if (entry.Video is { } video)
-                    {
-                        var expanded = entry.Id == Model.SelectedVideo;
-                        <a class="entry video" id="video-@entry.Id" asp-page="/Videos" asp-route-source="@source.Folder.Id"
-                           asp-route-q="@Model.SearchTerm"
-                           asp-route-directory="@(tree.Trail.Count > 1 ? tree.Trail[^1].Id : null)"
-                           asp-route-video="@(expanded ? null : entry.Id)" asp-route-playlist="@Model.Preview?.Number"
-                           asp-fragment="video-@entry.Id" aria-expanded="@(expanded ? "true" : "false")">
-                            <div class="source">
-                                <svg aria-hidden="true"><use href="#film"/></svg>
-                                <div>
-                                    <strong>@entry.Name</strong>
-                                    <partial name="_Progress" model="entry" />
-                                    <partial name="_VideoSummary" model="video" />
-                                    @if (entry.Issue == ProbeIssue.Waiting)
-                                    {
-                                        <div class="location">Предварительные данные · идёт запись</div>
-                                    }
-                                </div>
-                            </div>
-                            <span class="size">@VideosModel.FileSize(entry.Size!.Value)</span>
-                            <svg aria-hidden="true"><use href="#next"/></svg>
-                        </a>
+                        <strong>@source.Name</strong>
                     }
                     else
                     {
-                        <div class="entry" id="video-@entry.Id">
-                            <div class="source">
-                                <svg aria-hidden="true"><use href="#film"/></svg>
-                                <div>
-                                    <strong>@entry.Name</strong>
-                                    <partial name="_Progress" model="entry" />
-                                    <div class="location">
-                                        @if (entry.Kind == EntryKind.Clip)
+                        <a asp-page="/Videos" asp-route-source="@source.Folder.Id">@source.Name</a>
+                        @foreach (var folder in tree.Trail.Skip(1))
+                        {
+                            <svg aria-hidden="true"><use href="#next"/></svg>
+                            @if (folder == tree.Trail[^1])
+                            {
+                                <strong>@folder.Name</strong>
+                            }
+                            else
+                            {
+                                <a asp-page="/Videos" asp-route-source="@source.Folder.Id" asp-route-directory="@folder.Id">@folder.Name</a>
+                            }
+                        }
+                    }
+                </nav>
+            }
+        </div>
+        @if (source is null)
+        {
+            @if (Model.Sources.Count == 0)
+            {
+                <div class="empty">
+                    <svg aria-hidden="true"><use href="#folder"/></svg>
+                    <strong>Нет подключённых папок</strong>
+                    <a class="accent" asp-page="/Index">Добавить или включить папку</a>
+                </div>
+            }
+            @foreach (var item in Model.Sources)
+            {
+                <a class="entry directory" id="source-@item.Folder.Id" asp-page="/Videos" asp-route-source="@item.Folder.Id">
+                    <div class="source">
+                        <svg aria-hidden="true"><use href="#folder"/></svg>
+                        <div>
+                            <strong>@item.Name</strong>
+                            <div class="location">@item.Folder.Path</div>
+                            <partial name="_ScanInfo" model="item" />
+                        </div>
+                    </div>
+                    <partial name="_State" model="item" />
+                    <svg aria-hidden="true"><use href="#next"/></svg>
+                </a>
+            }
+        }
+        else
+        {
+            <div class="summary">
+                <partial name="_State" model="source" />
+                <partial name="_ScanInfo" model="source" />
+            </div>
+            @if (tree?.Trail.FirstOrDefault(entry => entry.Unreadable) is { } problem)
+            {
+                <p class="notice">Не удалось прочитать папку «@problem.Name». Здесь видны только сохранённые данные.</p>
+            }
+            else if (source.Status?.State is ScanState.Unavailable or ScanState.Failed or ScanState.Partial)
+            {
+                <p class="notice">Часть данных могла устареть. После подключения диска сервер проверит папку автоматически.</p>
+            }
+            @if (tree?.Trail[^1].Kind == EntryKind.BluRay)
+            {
+                <partial name="_BluRay" model="Model" />
+            }
+            @if (tree is null || tree.Children.Count == 0)
+            {
+                <div class="empty">
+                    <svg aria-hidden="true"><use href="#film"/></svg>
+                    <strong>@(source.Status?.Busy == true ? "Идёт сканирование…" :
+                        tree is null || tree.Trail.Any(item => item.Unreadable) ? "Нет сохранённых данных" : "Здесь нет папок и видео")</strong>
+                </div>
+            }
+            else
+            {
+                @foreach (var entry in tree.Children)
+                {
+                    <div class="tree-row" data-variant-id="@entry.VariantId" id="row-@entry.Id">
+                        @if (entry.IsDirectory)
+                        {
+                            var disc = entry.Kind == EntryKind.BluRay;
+                            <a class="entry directory" asp-page="/Videos" asp-route-source="@source.Folder.Id" asp-route-directory="@entry.Id">
+                                <div class="source">
+                                    <svg aria-hidden="true"><use href="@(disc ? "#disc-icon" : "#folder")"/></svg>
+                                    <div>
+                                        <strong>@entry.Name</strong>
+                                        <partial name="_Progress" model="entry" />
+                                        @if (entry.Unreadable)
                                         {
-                                            <span>Клип Blu-ray · </span>
+                                            <div class="missing">Не удалось прочитать папку</div>
+                                        }
+                                    </div>
+                                </div>
+                                @if (disc)
+                                {
+                                    <span class="badge">Blu-ray</span>
+                                }
+                                <svg aria-hidden="true"><use href="#next"/></svg>
+                            </a>
+                        }
+                        else
+                        {
+                            <a class="entry file-link" id="video-@entry.Id" asp-page="/Videos" asp-route-source="@source.Folder.Id"
+                               asp-route-q="@Model.SearchTerm" asp-route-directory="@(tree.Trail.Count > 1 ? tree.Trail[^1].Id : null)"
+                               asp-route-video="@entry.Id" asp-route-playlist="@Model.Preview?.Number">
+                                <div class="source">
+                                    <svg aria-hidden="true"><use href="#film"/></svg>
+                                    <div>
+                                        <strong>@entry.Name</strong>
+                                        <partial name="_Progress" model="entry" />
+                                        @if (entry.Video is { } video)
+                                        {
+                                            <partial name="_VideoSummary" model="video" />
+                                            @if (entry.Issue == ProbeIssue.Waiting)
+                                            {
+                                                <div class="location">Предварительные данные · идёт запись</div>
+                                            }
                                         }
                                         else
                                         {
-                                            <span class="@(entry.Issue is null or ProbeIssue.Waiting or ProbeIssue.Changed ? null : "missing")">@VideosModel.AnalysisMessage(entry.Issue, source.Status)</span>
-                                            <span> · </span>
+                                            <div class="location">@(entry.Kind == EntryKind.Clip ? "Клип Blu-ray" : VideosModel.AnalysisMessage(entry.Issue, source.Status))</div>
                                         }
-                                        @(new DateTime(entry.ModifiedUtc!.Value, DateTimeKind.Utc).ToLocalTime().ToString("dd.MM.yyyy HH:mm"))
                                     </div>
                                 </div>
-                            </div>
-                            <span class="size">@VideosModel.FileSize(entry.Size!.Value)</span>
-                        </div>
-                    }
-                    @if (entry.VariantId is long variant && tree.Cards.TryGetValue(variant, out var target))
-                    {
-                        <partial name="_CardLink" model="(target, variant, entry.Id, Model.SearchTerm)" />
-                    }
-                </div>
-                @if (entry.Id == Model.SelectedVideo && entry.Tracks is not null)
-                {
-                    <partial name="_Video" model="entry" />
+                                <span class="size">@VideosModel.FileSize(entry.Size!.Value)</span>
+                                <svg aria-hidden="true"><use href="#next"/></svg>
+                            </a>
+                        }
+                        @if (entry.VariantId is long variant && tree.Cards.TryGetValue(variant, out var target))
+                        {
+                            <partial name="_CardLink" model="(target, variant, entry.Id, Model.SearchTerm)" />
+                        }
+                    </div>
                 }
             }
         }
-    }
-</section>
+    </section>
+}
+</div>

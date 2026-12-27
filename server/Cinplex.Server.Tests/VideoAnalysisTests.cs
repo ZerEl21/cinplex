@@ -512,6 +512,9 @@ public sealed class VideoAnalysisTests
                          "96 Мбит/с", "Принудительные", "PGS", "Русский", "01:45:00.125" })
                 Assert.Contains(expected, html);
             Assert.DoesNotContain(root, html);
+            Assert.Contains("Сведения о файле", html);
+            Assert.Contains($"#row-{file.Id}", html);
+            Assert.DoesNotContain("Другой.mkv", html);
         }
         finally
         {

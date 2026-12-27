@@ -7,62 +7,47 @@
         pk ? "https://t.me/poiskkinodev_bot" : "https://kinopoiskapiunofficial.tech/";
     var secret = tmdb ? "токен" : "ключ";
 }
-<form method="post" class="key-form" id="@(tmdb ? "tmdb-token" : "access-" + Model.Name)" autocomplete="off">
+<form method="post" class="key-form" autocomplete="off">
     <input type="hidden" name="provider" value="@Model.Name">
     <div class="heading">
         <label for="key-@Model.Name">@(tmdb ? "API Read Access Token" : "API-ключ")</label>
         <a class="accent" href="@link" target="_blank" rel="noopener noreferrer">Получить @secret ↗</a>
     </div>
-    <div class="controls">
-        <div class="path">
-            <input type="text" class="provider-key" id="key-@Model.Name" name="key" required maxlength="@(tmdb ? 4096 : 512)"
-                   placeholder="@(Model.Saved ? "••••••••••••" : tmdb ? "Вставьте личный токен без Bearer" : "Вставьте личный ключ")"
-                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
-            @if (Model.Saved)
-            {
-                <button type="button" class="show-key" aria-controls="key-@Model.Name" aria-pressed="false" hidden>Показать</button>
-            }
-        </div>
-        @if (!tmdb || Model.Saved)
+    <div class="path">
+        <input type="text" class="provider-key" id="key-@Model.Name" name="key" required="@(!Model.Saved && !tmdb)"
+               maxlength="@(tmdb ? 4096 : 512)" data-saved="@(Model.Saved ? "true" : "false")"
+               placeholder="@(Model.Saved ? "••••••••••••" : tmdb ? "Вставьте токен без Bearer" : "Вставьте ключ")"
+               autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button type="button" class="show-key" aria-controls="key-@Model.Name" aria-pressed="false"
+                aria-label="Показать @secret" title="Показать @secret" hidden>
+            <svg aria-hidden="true"><use href="#eye"/><path d="M3 3l18 18"/></svg>
+        </button>
+    </div>
+    @if (tmdb)
+    {
+        <partial name="_Tmdb" />
+    }
+    <div class="actions">
+        <button class="primary" name="action" value="save">Сохранить</button>
+        @if (Model.Saved || tmdb)
         {
-            <button class="primary" name="action" value="save">Проверить и сохранить</button>
+            <button name="action" value="check">@(Model.Saved ? "Проверить подключение" : "Проверить изображения")</button>
         }
     </div>
-    <p class="missing" role="alert" hidden></p>
 </form>
-@if (Model.Saved)
+@if (Model.Saved || tmdb)
 {
-    <p>Чтобы заменить @secret, вставьте новое значение в поле.</p>
-    <form method="post" class="actions">
+    <form method="post" class="actions manage-provider">
         <input type="hidden" name="provider" value="@Model.Name">
-        @if (Model.Enabled)
+        @if (Model.Saved)
         {
-            <button name="action" value="check">@(tmdb ? "Проверить API" : "Проверить подключение")</button>
-            <button name="action" value="disable">Отключить</button>
+            <button name="action" value="@(Model.Enabled ? "disable" : "enable")">@(Model.Enabled ? "Отключить" : "Включить")</button>
         }
-        else
-        {
-            <button name="action" value="enable">Включить</button>
-        }
-        @if (!tmdb)
-        {
-            <details>
-                <summary>Удалить ключ</summary>
-                <button name="action" value="remove">Подтвердить удаление</button>
-            </details>
-        }
+        <button class="danger" hidden name="action" value="remove" data-confirm="@(tmdb
+            ? "Удалить токен, адрес API, сведения и изображения TMDB? Видео и прогресс просмотра сохранятся. Другие подключённые сервисы попробуют заполнить карточки заново."
+            : "Удалить сохранённый ключ и отключить сервис?")">
+            <svg aria-hidden="true"><use href="#remove"/></svg>
+            @(tmdb ? Model.Saved ? "Удалить токен и данные TMDB" : "Очистить данные TMDB" : "Удалить ключ")
+        </button>
     </form>
-}
-@if (tmdb)
-{
-    <details class="remove-tmdb">
-        <summary>@(Model.Saved ? "Удалить токен и данные TMDB" : "Очистить данные TMDB")</summary>
-        <p>Сервер удалит токен, адрес API, сведения и изображения TMDB, включая загруженные с TMDB
-            по ссылкам других сервисов. Видео и прогресс просмотра сохранятся.
-            Остальные подключённые сервисы попробуют заполнить карточки заново.</p>
-        <form method="post" class="actions">
-            <input type="hidden" name="provider" value="@Model.Name">
-            <button name="action" value="remove">Подтвердить удаление</button>
-        </form>
-    </details>
 }

@@ -214,7 +214,7 @@ public sealed class AutoScanTests
                 var card = WebUtility.HtmlDecode(await client.GetStringAsync($"/movies/{movie.Id}?variant={variant}"));
                 Assert.Contains("торрент.2026.mkv", card);
                 Assert.Contains($"data-variant-id=\"{variant}\"", card);
-                Assert.Contains("В «Видео»", card);
+                Assert.DoesNotContain("В «Видео»", card);
                 Assert.Contains("долгий.mkv", html);
                 Assert.Contains("Видео 2", html);
                 writer.WriteByte(1);

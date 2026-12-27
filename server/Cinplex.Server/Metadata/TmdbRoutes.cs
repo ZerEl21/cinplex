@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Cinplex.Server.Probe;
 using Cinplex.Server.Sources;
+using Microsoft.Data.Sqlite;
 
 namespace Cinplex.Server.Metadata;
 
@@ -127,26 +128,28 @@ internal sealed partial class TmdbImages(FolderStore folders, HttpMessageHandler
         using var command = db.CreateCommand();
         command.CommandText = "SELECT secret FROM metadata_connections WHERE provider = $provider";
         command.Parameters.AddWithValue("$provider", Source);
-        // SQL NULL — проверен стандартный адрес. Нет строки — ещё не сохраняли.
+        // SQL NULL — выбран стандартный адрес. Нет строки — ещё не сохраняли.
         var value = command.ExecuteScalar();
         return (value as byte[], value != null);
     }
 
-    private void Save(byte[]? address)
+    internal static void Save(SqliteCommand command, Uri root)
     {
-        using var db = folders.Open();
-        using var command = db.CreateCommand();
+        command.Parameters.Clear();
+        command.CommandText = "SELECT secret FROM metadata_connections WHERE provider = $provider";
+        command.Parameters.AddWithValue("$provider", Source);
+        if (command.ExecuteScalar() is { } stored && TmdbRoutes.DisplayAddress(stored as byte[], true) == root.AbsoluteUri)
+            return;
+        var address = root.AbsoluteUri == TmdbRoutes.Images ? null : MovieProvider.Protect(root.AbsoluteUri);
         command.CommandText = """
             INSERT INTO metadata_connections(provider, revision, enabled, secret, allowance, remaining, reset_utc)
             VALUES ($provider, 1, 0, $address, 0, 0, 0)
             ON CONFLICT(provider) DO UPDATE SET revision = revision + 1, secret = $address
             """;
-        command.Parameters.AddWithValue("$provider", Source);
         command.Parameters.AddWithValue("$address", (object?)address ?? DBNull.Value);
         command.ExecuteNonQuery();
         command.CommandText = "UPDATE artwork_jobs SET next_utc = 0, revision = revision + 1 WHERE failures > 0";
         command.ExecuteNonQuery();
-        folders.NotifyCatalog();
     }
 
     internal async Task<Problem?> CheckAsync(string? replacement, CancellationToken token)
@@ -176,8 +179,18 @@ internal sealed partial class TmdbImages(FolderStore folders, HttpMessageHandler
             using var image = Image.FromStream(stream, false, true);
             if (image.Width != w || image.Height != h)
                 return Problem.InvalidResponse;
-            if (replacement != null || !stored.Saved)
-                Save(root.AbsoluteUri == TmdbRoutes.Images ? null : MovieProvider.Protect(root.AbsoluteUri));
+            if (replacement != null)
+            {
+                using var db = folders.Open();
+                using var transaction = db.BeginTransaction();
+                using var command = db.CreateCommand();
+                command.Transaction = transaction;
+                Save(command, root);
+                transaction.Commit();
+                folders.NotifyCatalog();
+            }
+            else if (PanelAddress.Url != root.AbsoluteUri)
+                return Problem.Changed;
             return null;
         }
         catch (CryptographicException) { return Problem.Unreadable; }

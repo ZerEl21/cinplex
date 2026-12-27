@@ -2,19 +2,22 @@
 @using Cinplex.Server.Home
 @model DevicesModel
 @{
-    ViewData["Title"] = "Домашняя сеть";
+    ViewData["Title"] = "Подключение ТВ";
     var address = Model.Home.Address;
     var request = Model.Home.Access.Current;
     var devices = Model.Home.Access.Devices;
 }
-<div class="page-heading" data-devices>
-    <a class="back accent" asp-page="/Settings"><svg aria-hidden="true"><use href="#next"/></svg>Настройки</a>
-    <h1>Домашняя сеть</h1>
-    @if (Model.Error != null)
-    {
-        <p class="missing" role="alert">@Model.Error</p>
-    }
+<div class="intro hero lens" data-devices="@PanelTvStatus.Read(Model.Home).Label">
+    <div>
+        <a class="back accent" asp-page="/Settings"><svg aria-hidden="true"><use href="#next"/></svg>Настройки</a>
+        <h1>Подключение ТВ</h1>
+        <p>Подключите телевизор и компьютер к одной домашней сети.</p>
+    </div>
 </div>
+@if (Model.Error != null)
+{
+    <p class="missing" role="alert">@Model.Error</p>
+}
 @if (request != null)
 {
     <section class="pair">
