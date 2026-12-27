@@ -38,23 +38,27 @@ internal class DiscStreams(
     internal fun extractors(indexed: Boolean): Array<Extractor> {
         val dv = plan?.takeUnless { it.bypass }?.let(::DiscDvTrack)
         val clock = TimestampAdjuster(0)
+        val readers = DiscReaders(dv)
         val ts = TsExtractor(
             TsExtractor.MODE_SINGLE_PMT,
             0,
             DefaultSubtitleParserFactory(),
             clock,
-            DiscReaders(dv),
+            readers,
             // На UHD между соседними PCR измерено до 1 223 880 байт TS.
             // Стандартное окно в 112 800 байт пропускает даже ближайшую метку.
             2 * 1024 * 1024
         )
+        val streams = DiscAudioTracks(ts, readers.trueHd)
         val index = if (indexed) loadIndex(dv != null) else null
-        return arrayOf(if (index == null) ts else IndexedTs(ts, clock, index, journal))
+        return arrayOf(if (index == null) streams else IndexedTs(streams, clock, index, journal))
     }
 }
 
 @OptIn(UnstableApi::class)
 private class DiscReaders(private val dv: DiscDvTrack?) : TsPayloadReader.Factory {
+    val trueHd = mutableListOf<DiscTrueHd>()
+
     private val standard = DefaultTsPayloadReaderFactory(
         DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
             DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM
@@ -69,6 +73,7 @@ private class DiscReaders(private val dv: DiscDvTrack?) : TsPayloadReader.Factor
             } else {
                 standard.createPayloadReader(streamType, esInfo)
             }
+            0x83 -> PesReader(DiscTrueHd(esInfo.language).also { trueHd.add(it) })
             0x85, 0x86 -> standard.createPayloadReader(TsExtractor.TS_STREAM_TYPE_DTS_HD, esInfo)?.let(::DtsHd)
             0x90 -> PesReader(PgsReader(esInfo.language))
             0x80 -> null // LPCM у Blu-ray. Обычный TS может принять за видео MPEG-2.

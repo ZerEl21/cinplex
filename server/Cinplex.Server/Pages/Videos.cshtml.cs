@@ -85,6 +85,20 @@ public sealed class VideosModel(ScanQueue scans, LibraryStore library) : Library
         "ko" or "kor" => "Корейский",
         "zh" or "chi" or "zho" => "Китайский",
         "uk" or "ukr" => "Украинский",
+        "pt" or "por" => "Португальский",
+        "cs" or "ces" or "cze" => "Чешский",
+        "hu" or "hun" => "Венгерский",
+        "pl" or "pol" => "Польский",
+        "th" or "tha" => "Тайский",
+        "tr" or "tur" => "Турецкий",
+        "ar" or "ara" => "Арабский",
+        "hr" or "hrv" => "Хорватский",
+        "da" or "dan" => "Датский",
+        "fi" or "fin" => "Финский",
+        "el" or "ell" or "gre" => "Греческий",
+        "no" or "nor" => "Норвежский",
+        "ro" or "ron" or "rum" => "Румынский",
+        "sv" or "swe" => "Шведский",
         _ => code
     };
 

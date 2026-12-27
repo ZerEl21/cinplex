@@ -316,8 +316,9 @@ private fun PlayerScreen(
         heading.logo?.let { logo = ArtworkStore(home::image, IntSize.Zero).load(it, ArtKind.LOGO) }
     }
 
-    val sound = remember(tracks) { tracks.menu(C.TRACK_TYPE_AUDIO, video.analysis?.audio) }
-    val captions = remember(tracks) { tracks.menu(C.TRACK_TYPE_TEXT, video.analysis?.subtitles) }
+    val m2ts = video.transportStream || video.montage != null
+    val sound = remember(tracks, video) { tracks.menu(C.TRACK_TYPE_AUDIO, video.analysis?.audio, m2ts) }
+    val captions = remember(tracks, video) { tracks.menu(C.TRACK_TYPE_TEXT, video.analysis?.subtitles, m2ts) }
     val modes = hdr.modes
     val buttons = remember(modes, seekable, hdr.pending) {
         HudButton.entries.filter { it != HudButton.HDR || modes.isNotEmpty() && (seekable || hdr.pending) }

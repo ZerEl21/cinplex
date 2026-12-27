@@ -38,7 +38,11 @@
                                     <td>@(track.Index < 0 ? "—" : track.Index.ToString())</td>
                                     <td title="@track.Language">@Language(track.Language)</td>
                                     <td>
-                                        @(track.Title ?? "—")
+                                        @(track.Title ?? (track.Pid == null ? "—" : null))
+                                        @if (track.Pid is int pid)
+                                        {
+                                            <span>PID @pid.ToString("X4")</span>
+                                        }
                                         @if (track.Default)
                                         {
                                             <span class="accent">По умолчанию</span>
@@ -64,7 +68,16 @@
                                                 <span title="@layout">(@layout.Split('(')[0])</span>
                                             }
                                         </td>
-                                        <td>@Rate(track.BitRate)</td>
+                                        <td>
+                                            @if (track.BitRate == null && track.FirstFrameBitRate is long first)
+                                            {
+                                                <span>@(first / 1000) кбит/с (первый кадр)</span>
+                                            }
+                                            else
+                                            {
+                                                @Rate(track.BitRate)
+                                            }
+                                        </td>
                                     }
                                 </tr>
                             }

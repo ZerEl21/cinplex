@@ -272,7 +272,7 @@ public sealed partial class LibraryStore
             WHERE t.id = $title ORDER BY ep.season_no, ep.episode_no, f.path, e.path_key
             """;
         var sources = new List<CatalogSource>();
-        var discs = new Dictionary<long, BluRay.Playlist?>();
+        var discs = new Dictionary<long, BluRay.DiscDetails?>();
         using var disc = db.CreateCommand();
         disc.Transaction = transaction;
         using var rows = command.ExecuteReader();
@@ -280,10 +280,11 @@ public sealed partial class LibraryStore
         {
             var entry = ReadEntry(rows, true);
             if (entry.Kind == EntryKind.BluRay && !discs.ContainsKey(entry.Id))
-                discs[entry.Id] = ReadDisc(disc, entry.Id)?.Main;
-            var main = discs.GetValueOrDefault(entry.Id);
-            if (main != null)
-                entry = WithDiscAnalysis(disc, entry, main);
+                discs[entry.Id] = ReadDisc(disc, entry.Id);
+            var details = discs.GetValueOrDefault(entry.Id);
+            var main = details?.Main;
+            if (details != null)
+                entry = WithDiscAnalysis(disc, entry, details);
             sources.Add(new(rows.GetInt64(11), Path.GetFileName(rows.GetString(12)),
                 rows.IsDBNull(13) ? null : rows.GetInt64(13), entry, rows.IsDBNull(14) ? null : rows.GetString(14),
                 rows.IsDBNull(15) ? null : rows.GetInt32(15), main?.Number, main?.Duration,

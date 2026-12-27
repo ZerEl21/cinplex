@@ -50,9 +50,12 @@ internal sealed record Playlist(string Number, PlayItem[] Items, long[] ChapterM
 
 internal enum SelectionReason { Automatic, Empty, Unavailable, Incomplete, Short, Ambiguous, Repeated, MultiAngle, Limit }
 
+internal sealed record ClipLanguage(bool Audio, string Code);
+
 internal sealed record DiscAnalysis(Playlist[] Playlists, SelectionReason Reason, string? Automatic = null)
 {
     public string[]? DiscNames { get; init; }
+    public Dictionary<string, Dictionary<int, ClipLanguage>>? Languages { get; init; }
 
     internal static DiscAnalysis Choose(IEnumerable<Playlist> playlists, bool limited = false)
     {

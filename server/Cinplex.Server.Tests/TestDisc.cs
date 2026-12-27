@@ -33,6 +33,28 @@ internal sealed class TestDisc
         File.WriteAllBytes(Path.Combine(Info, clip + ".clpi"), Sequence(start, end, stc));
     }
 
+    internal static byte[] WithLanguages(uint end, params (int Pid, byte Type, string Code)[] tracks)
+    {
+        var data = Sequence(0, end, 0);
+        const int program = 226;
+        Array.Resize(ref data, program + 14 + tracks.Length * 8);
+        DWord(data, 12, program);
+        DWord(data, 16, (uint)data.Length);
+        DWord(data, program, (uint)(data.Length - program - 4));
+        data[program + 5] = 1;
+        data[program + 12] = (byte)tracks.Length;
+        var position = program + 14;
+        foreach (var (pid, type, code) in tracks)
+        {
+            Word(data, position, pid);
+            data[position + 2] = 5;
+            data[position + 3] = type;
+            Encoding.ASCII.GetBytes(code).CopyTo(data, position + (type == 0x90 ? 4 : 5));
+            position += 8;
+        }
+        return data;
+    }
+
     private static byte[] Sequence(uint start, uint end, byte stc)
     {
         var bytes = new byte[226];

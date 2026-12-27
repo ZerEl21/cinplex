@@ -100,7 +100,12 @@ internal fun trackDescription(info: TrackInfo, number: Int, selected: Boolean): 
     val title = if (format == null) language else "$language ($format)"
     val caption = listOfNotNull(
         "Форсированные".takeIf { info.forced },
-        info.title?.trim()?.takeIf { it.isNotEmpty() && !it.equals(language, ignoreCase = true) }
+        info.title?.trim()?.takeIf { it.isNotEmpty() && !it.equals(language, ignoreCase = true) },
+        info.pid?.let { "PID %04X".format(Locale.ROOT, it) },
+        info.pid?.let {
+            info.bitRate?.let { "${it / 1000} кбит/с" }
+                ?: info.firstFrameBitRate?.let { "${it / 1000} кбит/с (первый кадр)" }
+        }
     ).joinToString("  ·  ").ifBlank { null }
     return HudOption(title, caption, selected, format)
 }
@@ -118,6 +123,7 @@ private fun Format.codecLabel(): String? {
         MimeTypes.AUDIO_E_AC3 -> "E-AC-3"
         MimeTypes.AUDIO_E_AC3_JOC -> "E-AC-3 JOC"
         MimeTypes.AUDIO_TRUEHD -> "TrueHD"
+        MimeTypes.AUDIO_DTS -> "DTS"
         MimeTypes.AUDIO_DTS_HD -> "DTS-HD"
         MimeTypes.AUDIO_AAC -> "AAC"
         MimeTypes.AUDIO_MPEG -> "MP3"
@@ -131,7 +137,7 @@ private fun Format.codecLabel(): String? {
     }
 }
 
-private data class PlayerTrack(val format: Format, val selected: Boolean, val supported: Boolean)
+internal data class PlayerTrack(val format: Format, val selected: Boolean, val supported: Boolean)
 
 private fun Tracks.streams(type: Int) = groups.filter { it.type == type }.flatMap { group ->
     (0 until group.length).map {
@@ -144,43 +150,54 @@ internal data class TrackMenu(val options: List<HudOption>, val emptyMessage: St
 }
 
 @OptIn(UnstableApi::class)
-internal fun Tracks.menu(type: Int, analysis: List<TrackInfo>?): TrackMenu {
-    val streams = streams(type)
+private fun Format.matchesTrack(track: TrackInfo): Boolean {
+    val language = trackLanguage(this.language)
+    val other = trackLanguage(track.language)
+    val codec = compactCodec(track.codec)
+    val actual = codecLabel()
+    val compatible = codec == null || actual == null || codec == actual ||
+        (codec.startsWith("DTS") && actual.startsWith("DTS")) ||
+        (codec == "E-AC-3" && actual == "E-AC-3 JOC") ||
+        (codec == "SSA" && actual == "ASS")
+    return compatible && (language == null || other == null || language == other) &&
+        (label.isNullOrBlank() || track.title.isNullOrBlank() || label == track.title) &&
+        (channelCount <= 0 || track.channels == null || channelCount == track.channels)
+}
+
+internal fun Tracks.menu(type: Int, analysis: List<TrackInfo>?, m2ts: Boolean) =
+    streams(type).menu(type, analysis, m2ts)
+
+@OptIn(UnstableApi::class)
+internal fun List<PlayerTrack>.menu(type: Int, analysis: List<TrackInfo>?, m2ts: Boolean): TrackMenu {
     val captions = type == C.TRACK_TYPE_TEXT
-    // Порядок ffprobe может отличаться. Дополняем подписи только при совпадении списков
-    // до фильтрации неподдерживаемых дорожек. Для переключения остаётся порядок Media3.
+    // У M2TS formatId имеет вид программа/PID. Один PID может содержать
+    // TrueHD и AC-3. Не подставляем формат или битрейт соседнего потока.
+    val byPid = analysis?.takeIf { m2ts && it.any { track -> track.pid != null } }?.groupBy { it.pid }
     val tags = analysis?.takeIf { tracks ->
-        tracks.size == streams.size && tracks.indices.all { i ->
-            val t = tracks[i]
-            val f = streams[i].format
-            val language = trackLanguage(f.language)
-            val other = trackLanguage(t.language)
-            val codec = compactCodec(t.codec)
-            val actual = f.codecLabel()
-            val compatible = codec == null || actual == null || codec == actual ||
-                (codec.startsWith("DTS") && actual.startsWith("DTS")) ||
-                (codec == "E-AC-3" && actual == "E-AC-3 JOC") ||
-                (codec == "SSA" && actual == "ASS")
-            compatible && (language == null || other == null || language == other) &&
-                (f.label.isNullOrBlank() || t.title.isNullOrBlank() || f.label == t.title) &&
-                (f.channelCount <= 0 || t.channels == null || f.channelCount == t.channels)
-        }
+        byPid == null && tracks.size == size &&
+            tracks.indices.all { i -> this[i].format.matchesTrack(tracks[i]) }
     }
     val choices = mutableListOf<HudOption>()
-    streams.forEachIndexed { i, stream ->
+    forEachIndexed { i, stream ->
         if (!stream.supported) return@forEachIndexed
         val f = stream.format
-        val tag = tags?.get(i)
+        val pid = if (m2ts) streamPid(f.id) else null
+        val candidates = pid?.let { byPid?.get(it) }
+        val tag = candidates?.singleOrNull { f.matchesTrack(it) } ?: tags?.get(i)
+        val language = tag?.language ?: f.language ?: candidates?.map { it.language }?.distinct()?.singleOrNull()
         val info = TrackInfo(
             i,
             tag?.codec ?: f.codecLabel(),
-            tag?.language ?: f.language,
+            language,
             tag?.title ?: f.label,
             if (captions) null else tag?.channels ?: f.channelCount.takeIf { it > 0 },
             false,
             captions && (tag?.forced == true || f.selectionFlags and C.SELECTION_FLAG_FORCED != 0),
             tag?.layout,
-            atmosConfirmed = tag?.atmosConfirmed == true
+            bitRate = tag?.bitRate,
+            atmosConfirmed = tag?.atmosConfirmed == true,
+            pid = pid,
+            firstFrameBitRate = tag?.firstFrameBitRate
         )
         choices.add(trackDescription(info, choices.size + 1, stream.selected))
     }
@@ -188,12 +205,15 @@ internal fun Tracks.menu(type: Int, analysis: List<TrackInfo>?): TrackMenu {
         choices.add(0, HudOption("Выключены", selected = choices.none { it.selected }))
     }
     val empty = when {
-        streams.isNotEmpty() -> "Нет поддерживаемых дорожек"
+        isNotEmpty() -> "Нет поддерживаемых дорожек"
         captions -> "В этом видео нет субтитров"
         else -> "В этом видео нет звуковых дорожек"
     }
     return TrackMenu(choices, empty)
 }
+
+internal fun streamPid(formatId: String?): Int? =
+    formatId?.substringAfterLast('/')?.toIntOrNull()?.takeIf { it in 1 until 0x1fff }
 
 internal fun hevcProfile(codecs: String?): String? = when (codecs?.substringBefore('.')?.lowercase(Locale.ROOT)) {
     "hvc1", "hev1" -> when (codecs.substringAfter('.').substringBefore('.')) {

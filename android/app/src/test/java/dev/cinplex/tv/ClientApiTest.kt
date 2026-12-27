@@ -106,7 +106,8 @@ class ClientApiTest {
              "analysis":{"preliminary":false,"container":"M2TS","totalBitRate":66000000,"codec":"HEVC",
                 "width":3840,"height":2160,"pq":true,"hdr10":true,"dolbyVision":true,
                 "dvProfile":7,"dvLayer":"MEL","dvSeparate":true,
-                "audio":[{"index":2,"codec":"Dolby TrueHD","channels":8,"layout":"7.1","default":false,"forced":false}],
+                "audio":[{"index":2,"codec":"Dolby TrueHD","channels":8,"layout":"7.1","default":false,"forced":false,
+                          "pid":4352,"firstFrameBitRate":7200000,"language":"eng"}],
                 "subtitles":[{"index":3,"codec":"PGS","default":false,"forced":false}]}}
         """
         responses["/api/v1/variants/41/playlist"] = """
@@ -116,6 +117,9 @@ class ClientApiTest {
         """
         val video = client.prepare(client.details(file.copy(kind = Kind.FEATURE)))
         val info = requireNotNull(video.analysis)
+        assertEquals(0x1100, info.audio.single().pid)
+        assertEquals(7200000L, info.audio.single().firstFrameBitRate)
+        assertNull(info.subtitles.single().pid)
         assertEquals(66_000_000L, video.totalBitRate)
         assertEquals(
             listOf("Blu-ray", "4K", "HEVC", "Dolby Vision 7 MEL", "HDR10", "TrueHD 7.1", "PGS"),

@@ -56,7 +56,8 @@ internal static class FfprobeReader
             DvSeparate = separate != null
         };
 
-        Track[] ReadTracks(string type) => streams.Where(s => Text(s, "codec_type") == type).Select(ReadTrack).ToArray();
+        Track[] ReadTracks(string type) => streams.Where(s => Text(s, "codec_type") == type)
+            .Select(s => ReadTrack(s, root, container == "M2TS")).ToArray();
         var pictures = streams.Where(IsAttachment).Select(ReadPicture).OfType<Picture>().Take(64).ToArray();
         return new VideoAnalysis(info, new Tracks(ReadTracks("audio"), ReadTracks("subtitle")))
         {
@@ -164,16 +165,35 @@ internal static class FfprobeReader
             (key == "mimetype" || !value.StartsWith('/') && (key == "title" || !value.Contains('/'))) ? value : null;
     }
 
-    private static Track ReadTrack(JsonElement stream)
+    private static Track ReadTrack(JsonElement stream, JsonElement root, bool m2ts)
     {
         var tags = Field(stream, "tags");
         var language = Text(tags, "language");
         var audio = Text(stream, "codec_type") == "audio";
         var atmos = audio && Text(stream, "codec_name") is "eac3" or "truehd" &&
             Text(stream, "profile")?.Contains("Dolby Atmos", StringComparison.OrdinalIgnoreCase) == true;
-        return new Track(Integer(stream, "index") ?? -1, language is "und" ? null : language, Text(tags, "title"),
+        var index = Integer(stream, "index") ?? -1;
+        var rate = audio ? Rate(stream) : null;
+        return new Track(index, language is "und" ? null : language, Text(tags, "title"),
             Codec(stream), Flag(stream, "default"), Flag(stream, "forced"), audio ? Positive(stream, "channels") : null,
-            audio ? Text(stream, "channel_layout") : null, audio ? Rate(stream) : null, atmos);
+            audio ? Text(stream, "channel_layout") : null, rate, atmos)
+        {
+            Pid = m2ts && Text(stream, "id") is ['0', 'x', ..] id &&
+                int.TryParse(id.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var pid) &&
+                pid is > 0 and < 0x1fff ? pid : null,
+            FirstFrameBitRate = m2ts && rate == null && Text(stream, "codec_name") == "truehd"
+                ? FirstFrameRate(root, stream, index) : null
+        };
+    }
+
+    // У TrueHD переменный битрейт. Данные первого кадра не заменяют среднее по дорожке.
+    private static long? FirstFrameRate(JsonElement root, JsonElement stream, int index)
+    {
+        var frame = Items(root, "frames").FirstOrDefault(f => Integer(f, "stream_index") == index);
+        if (Positive(frame, "pkt_size") is not int bytes || Positive(frame, "nb_samples") is not int samples ||
+            Positive(stream, "sample_rate") is not int frequency || frequency > 384000)
+            return null;
+        return bytes * 8L * frequency / samples;
     }
 
     private static string? Container(JsonElement format, string extension)

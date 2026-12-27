@@ -57,14 +57,17 @@ public sealed partial class LibraryStore
                    s.created_utc, s.volume, s.file_id, l.asset_id, l.variant_id, a.video IS NOT NULL,
                    a.embedded, json_extract(a.video, '$.Container'), json_extract(a.embedded, '$.Poster'), f.analysis_generation,
                    json_extract(a.video, '$.DvProfile') IS 7 AND json_type(a.video, '$.DvLayer') IS NULL AS needs_layer,
-                   e.kind
+                   e.kind, e.kind = 'Clip' AND a.video IS NOT NULL AND
+                       (json_type(a.tracks, '$.Audio[0]') IS NOT NULL OR json_type(a.tracks, '$.Subtitles[0]') IS NOT NULL)
+                       AND json_type(a.tracks, '$.Audio[0].Pid') IS NULL
+                       AND json_type(a.tracks, '$.Subtitles[0].Pid') IS NULL AS needs_pids
             FROM media_entries e LEFT JOIN video_analysis a ON e.id = a.entry_id
               AND e.data_revision = a.data_revision AND e.size = a.size AND e.modified_utc = a.modified_utc
             JOIN asset_locations l ON l.entry_id = e.id JOIN assets s ON s.id = l.asset_id
             JOIN media_folders f ON e.source_id = f.id AND f.enabled
             WHERE e.source_id = $source AND (e.kind = 'Video' OR e.id IN clips) AND e.present
               AND (e.seen = $scan OR e.id IN (SELECT value FROM json_each($pending)))
-              AND (a.entry_id IS NULL OR a.issue <> 'Invalid' OR needs_layer OR (e.kind = 'Video' AND a.video IS NOT NULL AND
+              AND (a.entry_id IS NULL OR a.issue <> 'Invalid' OR needs_layer OR needs_pids OR (e.kind = 'Video' AND a.video IS NOT NULL AND
                   (a.embedded IS NULL OR json_extract(a.embedded, '$.Poster') IS NOT NULL OR
                    json_extract(a.embedded, '$.Cover') IN ('CacheError', 'ReadError'))))
             ORDER BY e.id
@@ -85,6 +88,7 @@ public sealed partial class LibraryStore
                 VariantId = rows.GetInt64(9),
                 HasAnalysis = rows.GetBoolean(10),
                 RefreshDvLayer = refreshLayer,
+                RefreshClipTracks = rows.GetBoolean(17),
                 CachedEmbedded = rows.IsDBNull(11) ? null : rows.GetString(11),
                 CachedFormat = rows.IsDBNull(12) ? null : rows.GetString(12),
                 SourceGeneration = rows.GetInt64(14),
@@ -108,7 +112,8 @@ public sealed partial class LibraryStore
             SELECT e.id, e.data_revision, e.size, e.modified_utc,
                    CASE WHEN $layer AND $video IS NOT NULL THEN json_set(a.video, '$.DvLayer', json_extract($video, '$.DvLayer'))
                         WHEN $cached THEN a.video ELSE $video END,
-                   CASE WHEN $cached THEN a.tracks ELSE $tracks END,
+                   CASE WHEN $pids AND $tracks IS NOT NULL THEN $tracks
+                        WHEN $cached THEN a.tracks ELSE $tracks END,
                    CASE WHEN NOT $cached THEN $issue END,
                    CASE WHEN $cached AND $embedded IS NULL THEN a.embedded ELSE $embedded END, $preview
             FROM media_entries e JOIN media_folders f ON e.source_id = f.id
@@ -119,6 +124,8 @@ public sealed partial class LibraryStore
               AND f.analysis_generation = $generation
               AND (a.video IS NOT NULL) = $cached AND a.embedded IS $previous
               AND (NOT $layer OR json_type(a.video, '$.DvLayer') IS NULL)
+              AND (NOT $pids OR (json_type(a.tracks, '$.Audio[0].Pid') IS NULL
+                            AND json_type(a.tracks, '$.Subtitles[0].Pid') IS NULL))
               AND e.present AND e.data_revision = $revision AND e.size = $size AND e.modified_utc = $modified
             ON CONFLICT(entry_id) DO UPDATE SET data_revision = excluded.data_revision,
                 size = excluded.size, modified_utc = excluded.modified_utc,
@@ -132,6 +139,7 @@ public sealed partial class LibraryStore
         command.Parameters.AddWithValue("$variant", file.VariantId!.Value);
         command.Parameters.AddWithValue("$cached", file.HasAnalysis);
         command.Parameters.AddWithValue("$layer", file.RefreshDvLayer);
+        command.Parameters.AddWithValue("$pids", file.RefreshClipTracks);
         command.Parameters.AddWithValue("$previous", (object?)file.CachedEmbedded ?? DBNull.Value);
         var metadata = file.Kind == EntryKind.Clip ? null : result.Metadata ?? (file.HeadersOnly && result.Issue == ProbeIssue.Invalid
             ? new EmbeddedInfo(null, [], "InvalidHeaders") : null);

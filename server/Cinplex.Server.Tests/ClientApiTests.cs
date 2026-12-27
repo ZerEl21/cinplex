@@ -257,7 +257,7 @@ public sealed class ClientApiTests
         Assert.AreEqual(74000000, info.GetProperty("videoBitRate").GetInt64());
         var audio = info.GetProperty("audio");
         Fields(audio[0], "index", "language", "title", "codec", "default", "forced", "channels",
-            "layout", "bitRate", "atmosConfirmed");
+            "layout", "bitRate", "atmosConfirmed", "pid", "firstFrameBitRate");
         Assert.AreEqual("Дубляж <test>", audio[0].GetProperty("title").GetString());
         Assert.IsTrue(audio[1].GetProperty("atmosConfirmed").GetBoolean());
         Assert.IsTrue(info.GetProperty("subtitles")[1].GetProperty("forced").GetBoolean());
@@ -390,6 +390,73 @@ public sealed class ClientApiTests
             Assert.IsNull(newCard.Entry.Video);
         else
             Assert.IsFalse(newCard.Entry.Video!.DvSeparate);
+    }
+
+    [TestMethod]
+    public async Task DiscLanguagesFollowPidsInTreePanelAndVariantAfterClpiChange()
+    {
+        var disc = new TestDisc(Path.Combine(root, "Полёт (2021)"));
+        const uint end = 135_000_000;
+        disc.Stream("00001");
+        disc.Write("00020", ("00001", 0, end));
+        var path = Path.Combine(disc.Info, "00001.clpi");
+        void Write(string code) => File.WriteAllBytes(path, TestDisc.WithLanguages(end,
+            (0x1101, 0x81, code), (0x1100, 0x83, "eng"), (0x12a2, 0x90, "rus"),
+            (0x1103, 0x81, "ita"), (0x12a3, 0x90, "und")));
+        Write("rus");
+        await Start();
+        long Scan() => new MediaScanner(library).Scan(folders.List().Single(), _ => { }, default).Scan;
+        var clip = library.PendingVideos(1, Scan(), default).Files.Single(e => e.Kind == EntryKind.Clip);
+        var sample = FfprobeTests.Parse();
+        var hd = sample.Tracks.Audio[1] with
+        {
+            Pid = 0x1100, Language = null, Title = null, BitRate = null, FirstFrameBitRate = 7200000
+        };
+        var ac3 = new Track(4, null, null, "Dolby Digital", false, false, 6, "5.1", 640000, false) { Pid = 0x1101 };
+        var pgs = sample.Tracks.Subtitles[0] with { Pid = 0x12a2, Language = null };
+        var result = new ProbeResult(sample with
+        {
+            Video = sample.Video with { Container = "M2TS" },
+            Tracks = new Tracks([hd, ac3 with { Index = 2, Pid = hd.Pid }, ac3,
+                ac3 with { Index = 6, Pid = 0x1103, Language = "fra" }],
+                [pgs, pgs with { Index = 7, Pid = 0x12a3 }, pgs with { Index = 8, Pid = 0x1101 }])
+        });
+        Assert.IsTrue(library.TrySaveVideo(1, clip, result, default));
+        var film = library.Titles(false).Single();
+        var source = library.Card(false, film.Id)!.Sources.Single();
+        Assert.AreEqual(clip.VariantId, source.Variant);
+        var tracks = source.Entry.Tracks!;
+        CollectionAssert.AreEqual(new[] { "eng", "eng", "rus", "fra" }, tracks.Audio.Select(t => t.Language).ToArray());
+        CollectionAssert.AreEqual(new[] { "rus", null, null }, tracks.Subtitles.Select(t => t.Language).ToArray());
+        foreach (var address in new[] { $"{Source}/videos/{clip.Id}", $"{Api}/variants/{source.Variant}" })
+        {
+            var info = (await Get(address)).GetProperty("analysis");
+            var audio = info.GetProperty("audio");
+            Assert.AreEqual(7200000L, audio[0].GetProperty("firstFrameBitRate").GetInt64());
+            Assert.AreEqual(JsonValueKind.Null, audio[0].GetProperty("bitRate").ValueKind);
+            Assert.AreEqual(0x1101, audio[2].GetProperty("pid").GetInt32());
+            Assert.AreEqual("rus", audio[2].GetProperty("language").GetString());
+            Assert.AreEqual("rus", info.GetProperty("subtitles")[0].GetProperty("language").GetString());
+        }
+        var parent = library.ClientVariant(source.Variant)!.DirectoryId;
+        foreach (var address in new[] { $"/movies/{film.Id}?variant={source.Variant}",
+            $"/videos?source=1&directory={parent}&video={clip.Id}" })
+        {
+            var html = WebUtility.HtmlDecode(await client.GetStringAsync(address));
+            Assert.Contains("PID 1101", html);
+            Assert.Contains("PID 12A2", html);
+            Assert.Contains("7200 кбит/с (первый кадр)", html);
+            Assert.Contains("Английский", html);
+            Assert.Contains("Русский", html);
+        }
+
+        Write("deu");
+        Assert.IsFalse(library.PendingVideos(1, Scan(), default).Files.Any(e => e.Kind == EntryKind.Clip));
+        Assert.AreEqual("deu", library.ClientVariant(source.Variant)!.Entry.Tracks!.Audio[2].Language);
+        File.WriteAllBytes(path, File.ReadAllBytes(path)[..^1]);
+        Scan();
+        Assert.IsNull(library.ClientVariant(source.Variant)!.Entry.Tracks!.Audio[2].Language);
+        Assert.AreEqual(source.Variant, library.Card(false, film.Id)!.Sources.Single().Variant);
     }
 
     [TestMethod]

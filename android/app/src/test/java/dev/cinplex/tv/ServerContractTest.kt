@@ -319,6 +319,8 @@ class ServerContractTest {
         assertEquals("H.264", analysis.codec)
         assertEquals(320, analysis.width)
         assertEquals(2, analysis.audio.size)
+        assertEquals(2, analysis.audio.mapNotNull { it.pid }.distinct().size)
+        assertEquals(listOf("rus", "eng"), analysis.audio.map { it.language })
         val session = home.start(id, file.uri.substringAfterLast('/'))
         home.report(WatchUpdate(id, session.id, 1, 50_000, 1_802_000, "exit"))
         val movie = api.movies().items.single { it.name == "Полёт" }

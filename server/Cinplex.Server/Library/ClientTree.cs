@@ -98,7 +98,7 @@ public sealed partial class LibraryStore
         if (trail.Count == 0 || trail.Any(item => item.Unreadable))
             return null;
         ReadProgress(command, [video]);
-        return video;
+        return WithClipLanguages(command, video, trail);
     }
 
     internal sealed record VariantDetails(long SourceId, long? DirectoryId, string Name, LibraryEntry Entry,
@@ -142,9 +142,15 @@ public sealed partial class LibraryStore
         }
         ReadProgress(command, [entry]);
         var target = ReadTargets(command, [entry], null, null).GetValueOrDefault(variant);
-        var main = entry.Kind == EntryKind.BluRay ? ReadDisc(command, entry.Id)?.Main : null;
-        if (main != null)
-            entry = WithDiscAnalysis(command, entry, main);
+        var disc = entry.Kind == EntryKind.BluRay ? ReadDisc(command, entry.Id) : null;
+        var main = disc?.Main;
+        if (disc != null)
+            entry = WithDiscAnalysis(command, entry, disc);
+        else if (entry.Kind == EntryKind.Clip && entry.Tracks != null && parent != null)
+        {
+            command.Parameters.Clear();
+            entry = WithClipLanguages(command, entry, ReadTrail(command, source, parent));
+        }
         return new(source, parent, name, entry, target, main?.Number, (main?.Duration + 22) / 45 ?? entry.Video?.DurationMs);
     }
 }

@@ -23,7 +23,9 @@ internal data class TrackInfo(
     val forced: Boolean,
     val layout: String? = null,
     val bitRate: Long? = null,
-    val atmosConfirmed: Boolean = false
+    val atmosConfirmed: Boolean = false,
+    val pid: Int? = null,
+    val firstFrameBitRate: Long? = null
 )
 
 internal data class Analysis(
@@ -275,7 +277,9 @@ internal class ClientApi(private val transport: ApiTransport) : VideoLibrary {
             it.flag("forced"),
             it.text("layout"),
             it.number("bitRate"),
-            it.optionalFlag("atmosConfirmed")
+            it.optionalFlag("atmosConfirmed"),
+            it.int("pid")?.takeIf { id -> id in 1 until 0x1fff },
+            it.number("firstFrameBitRate")
         )
     }
 

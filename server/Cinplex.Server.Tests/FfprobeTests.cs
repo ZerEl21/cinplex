@@ -68,6 +68,36 @@ public sealed class FfprobeTests
     }
 
     [TestMethod]
+    public void M2tsKeepsPacketIdsAndTrueHdFrameRateSeparateFromAverage()
+    {
+        const string sample = """
+            {"format":{"format_name":"mpegts"},"streams":[
+              {"index":0,"id":"0x1011","codec_type":"video","codec_name":"hevc"},
+              {"index":1,"id":"0x1100","codec_type":"audio","codec_name":"truehd","sample_rate":"48000"},
+              {"index":2,"id":"0x1100","codec_type":"audio","codec_name":"ac3","bit_rate":"448000"},
+              {"index":3,"id":"0x12af","codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"},
+              {"index":4,"id":"0x1fff","codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"}],
+             "frames":[{"stream_index":2,"pkt_size":"20","nb_samples":160},
+                       {"stream_index":1,"pkt_size":"750","nb_samples":40},
+                       {"stream_index":1,"pkt_size":"125","nb_samples":40}]}
+            """;
+        static Tracks Read(string value) => FfprobeReader.Read(Encoding.UTF8.GetBytes(value), ".m2ts", 100)!.Tracks;
+        var tracks = Read(sample);
+        Assert.AreEqual(0x1100, tracks.Audio[0].Pid);
+        Assert.AreEqual(0x1100, tracks.Audio[1].Pid);
+        Assert.AreEqual(0x12af, tracks.Subtitles[0].Pid);
+        Assert.IsNull(tracks.Subtitles[1].Pid);
+        Assert.IsNull(tracks.Audio[0].BitRate);
+        Assert.AreEqual(7200000L, tracks.Audio[0].FirstFrameBitRate);
+        Assert.AreEqual(448000L, tracks.Audio[1].BitRate);
+        Assert.IsNull(tracks.Audio[1].FirstFrameBitRate);
+        Assert.IsNull(Read(sample.Replace("48000", "0")).Audio[0].FirstFrameBitRate);
+        Assert.IsNull(Read(sample.Replace("sample_rate", "bit_rate")).Audio[0].FirstFrameBitRate);
+        Assert.IsNull(Read(sample.Replace("nb_samples", "absent")).Audio[0].FirstFrameBitRate);
+        Assert.IsNull(Parse(sample).Tracks.Audio[0].Pid);
+    }
+
+    [TestMethod]
     public void SeparateDiscLayerRequiresSynchronizedRpuAndHdrBase()
     {
         var rpu = JsonNode.Parse(Mel)!;

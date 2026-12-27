@@ -19,7 +19,8 @@ public sealed record LibraryEntry(string RelativePath, EntryKind Kind, long? Siz
     internal long SourceGeneration { get; init; }
     internal bool HasAnalysis { get; init; }
     internal bool RefreshDvLayer { get; init; }
-    internal bool HeadersOnly => HasAnalysis && !RefreshDvLayer;
+    internal bool RefreshClipTracks { get; init; }
+    internal bool HeadersOnly => HasAnalysis && !RefreshDvLayer && !RefreshClipTracks;
     internal string? CachedEmbedded { get; init; }
     internal string? CachedFormat { get; init; }
     internal bool Written { get; init; }

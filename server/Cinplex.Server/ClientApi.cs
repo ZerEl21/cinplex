@@ -81,6 +81,7 @@ internal static partial class ClientApi
     private static object Describe(Track track) => new
     {
         track.Index,
+        track.Pid,
         language = Label(track.Language),
         title = Label(track.Title),
         codec = Label(track.Codec),
@@ -89,6 +90,7 @@ internal static partial class ClientApi
         track.Channels,
         layout = Label(track.Layout),
         track.BitRate,
+        track.FirstFrameBitRate,
         track.AtmosConfirmed
     };
 

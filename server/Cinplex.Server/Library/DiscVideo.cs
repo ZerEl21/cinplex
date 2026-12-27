@@ -9,9 +9,9 @@ public sealed partial class LibraryStore
 {
     // Собираем сведения из актуальных анализов клипов прямо в транзакции
     // чтения карточки. Смена MPLS не требует сбрасывать отдельный кеш диска.
-    private static LibraryEntry WithDiscAnalysis(SqliteCommand command, LibraryEntry disc, Playlist main)
+    private static LibraryEntry WithDiscAnalysis(SqliteCommand command, LibraryEntry disc, DiscDetails details)
     {
-        if (disc.VariantId == null || main.MultiAngle)
+        if (disc.VariantId == null || details.Main is not { MultiAngle: false } main)
             return disc;
         var names = main.Items.Select(i => i.Clip).Distinct().ToArray();
         var duration = (main.Duration + 22) / 45;
@@ -19,7 +19,7 @@ public sealed partial class LibraryStore
         command.Parameters.AddWithValue("$disc", disc.Id);
         command.Parameters.AddWithValue("$names", JsonSerializer.Serialize(names));
         command.CommandText = """
-            SELECT a.video, a.tracks
+            SELECT a.video, a.tracks, n.value
             FROM media_entries d JOIN media_folders f ON f.id = d.source_id
             JOIN asset_locations l ON l.entry_id = d.id
             JOIN variant_sources s ON s.variant_id = l.variant_id
@@ -40,9 +40,13 @@ public sealed partial class LibraryStore
         {
             var part = JsonSerializer.Deserialize<VideoInfo>(rows.GetString(0))!;
             var sound = JsonSerializer.Deserialize<Tracks>(rows.GetString(1))!;
+            sound = WithLanguages(sound, details.Analysis, rows.GetString(2));
             // Суммарную скорость одного M2TS нельзя переносить на монтаж.
             if (names.Length > 1)
+            {
                 part = part with { TotalBitRate = null, BitRate = null };
+                sound = sound with { Audio = sound.Audio.Select(t => t with { FirstFrameBitRate = null }).ToArray() };
+            }
             part = part with { DurationMs = duration };
             if (video != null && video != part)
                 return disc;
@@ -53,5 +57,27 @@ public sealed partial class LibraryStore
             count++;
         }
         return count == names.Length ? disc with { Video = video, Tracks = tracks } : disc;
+    }
+
+    // У полного M2TS один вариант с фильмом, но запрос по ID места ведёт прямо к клипу.
+    private static LibraryEntry WithClipLanguages(SqliteCommand command, LibraryEntry clip, IReadOnlyList<LibraryEntry> trail)
+    {
+        if (clip is not { Kind: EntryKind.Clip, Tracks: { } tracks } ||
+            trail.Count == 0 || !trail[^1].Name.Equals("STREAM", StringComparison.OrdinalIgnoreCase) ||
+            trail.LastOrDefault(e => e.Kind == EntryKind.BluRay) is not { } disc ||
+            ReadDisc(command, disc.Id) is not { } details)
+            return clip;
+        return clip with { Tracks = WithLanguages(tracks, details.Analysis, Path.GetFileNameWithoutExtension(clip.Name)) };
+    }
+
+    private static Tracks WithLanguages(Tracks tracks, DiscAnalysis analysis, string clip)
+    {
+        if (analysis.Languages?.GetValueOrDefault(clip) is not { } languages)
+            return tracks;
+        // TrueHD и совместимый AC-3 могут иметь один PID и разные индексы ffprobe.
+        Track[] Fill(Track[] list, bool audio) => list.Select(t =>
+            t.Language == null && t.Pid is int pid && languages.TryGetValue(pid, out var language) && language.Audio == audio
+                ? t with { Language = language.Code } : t).ToArray();
+        return new Tracks(Fill(tracks.Audio, true), Fill(tracks.Subtitles, false));
     }
 }

@@ -28,7 +28,11 @@ internal sealed record VideoInfo(string? Container, long? DurationMs, long? Tota
 }
 
 internal sealed record Track(int Index, string? Language, string? Title, string? Codec, bool Default,
-    bool Forced, int? Channels, string? Layout, long? BitRate, bool AtmosConfirmed);
+    bool Forced, int? Channels, string? Layout, long? BitRate, bool AtmosConfirmed)
+{
+    public int? Pid { get; init; }
+    public long? FirstFrameBitRate { get; init; }
+}
 
 internal sealed record Tracks(Track[] Audio, Track[] Subtitles);
 

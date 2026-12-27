@@ -21,7 +21,7 @@ internal static class DiscAnalyzer
                 return new([], SelectionReason.Empty);
             var streams = Files("STREAM", ".m2ts");
             var info = Files("CLIPINF", ".clpi");
-            var cache = new Dictionary<string, ClipSequence[]>();
+            var cache = new ClipCache(streams, info);
             var total = 0;
             var marks = 0;
             foreach (var (number, file) in playlists.OrderBy(pair => pair.Key, StringComparer.Ordinal))
@@ -41,14 +41,10 @@ internal static class DiscAnalyzer
                     {
                         token.ThrowIfCancellationRequested();
                         var item = playlist.Items[i];
-                        var extent = Extent(item, streams, info, cache);
+                        var extent = cache.Extent(item, out var clipStart);
                         // IN относится к STC, а плеер отсчитывает от начала клипа.
                         // При нескольких STC нужен отдельный поиск точки входа.
-                        playlist.Items[i] = item with
-                        {
-                            Extent = extent,
-                            ClipStart = cache.GetValueOrDefault(item.Clip) is [var only] ? only.Start : null
-                        };
+                        playlist.Items[i] = item with { Extent = extent, ClipStart = clipStart };
                     }
                     var issue = playlist.Issue;
                     if (playlist.Items.Any(item => item.Extent == ClipExtent.Missing))
@@ -66,7 +62,11 @@ internal static class DiscAnalyzer
                     files.Add(new Playlist(number, [], [], Issue: PlaylistIssue.Unreadable));
                 }
             }
-            return DiscAnalysis.Choose(files) with { DiscNames = ReadDiscNames(directories, token) };
+            return DiscAnalysis.Choose(files) with
+            {
+                DiscNames = ReadDiscNames(directories, token),
+                Languages = cache.Languages.Count == 0 ? null : cache.Languages
+            };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -138,32 +138,61 @@ internal static class DiscAnalyzer
         return names.Count == 0 ? null : names.ToArray();
     }
 
-    private static ClipExtent Extent(PlayItem item, Dictionary<string, FileInfo> streams,
-        Dictionary<string, FileInfo> info, Dictionary<string, ClipSequence[]> cache)
+    // У нескольких MPLS может быть общий клип. Читаем CLPI один раз за обход.
+    private sealed class ClipCache(Dictionary<string, FileInfo> streams, Dictionary<string, FileInfo> info)
     {
-        if (!streams.TryGetValue(item.Clip, out var stream) || stream.Length == 0)
-            return ClipExtent.Missing;
-        if (!info.TryGetValue(item.Clip, out var file))
-            return ClipExtent.Unknown;
-        if (!cache.TryGetValue(item.Clip, out var sequences))
+        private readonly Dictionary<string, ClipSequence[]> cache = [];
+        private int languageCount;
+        internal Dictionary<string, Dictionary<int, ClipLanguage>> Languages { get; } = [];
+
+        internal ClipExtent Extent(PlayItem item, out uint? clipStart)
         {
+            clipStart = null;
+            if (!streams.TryGetValue(item.Clip, out var stream) || stream.Length == 0)
+                return ClipExtent.Missing;
+            if (!info.TryGetValue(item.Clip, out var file))
+                return ClipExtent.Unknown;
+            if (!cache.TryGetValue(item.Clip, out var sequences))
+            {
+                sequences = ReadInfo(item.Clip, file);
+                cache.Add(item.Clip, sequences);
+            }
+            if (sequences.Length == 0)
+                return ClipExtent.Unknown;
+            clipStart = sequences is [var only] ? only.Start : null;
+            var match = sequences.FirstOrDefault(s => s.Stc == item.Stc && s.Start <= item.In && item.Out <= s.End);
+            if (match is null)
+                return ClipExtent.Outside;
+            return sequences.Length == 1 && match.Start == item.In && match.End == item.Out
+                ? ClipExtent.Whole : ClipExtent.Part;
+        }
+
+        private ClipSequence[] ReadInfo(string clip, FileInfo file)
+        {
+            byte[] data;
+            ClipSequence[] sequences;
             try
             {
-                sequences = NavigationReader.ReadSequences(Read(file));
+                data = Read(file);
+                sequences = NavigationReader.ReadSequences(data);
             }
             catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
             {
-                sequences = [];
+                return [];
             }
-            cache.Add(item.Clip, sequences);
+            // Ошибка необязательного блока не меняет подтверждённые границы.
+            try
+            {
+                var codes = NavigationReader.ReadLanguages(data);
+                if (codes.Count > 0 && languageCount + codes.Count <= MaxItems)
+                {
+                    Languages.Add(clip, codes);
+                    languageCount += codes.Count;
+                }
+            }
+            catch (InvalidDataException) { }
+            return sequences;
         }
-        if (sequences.Length == 0)
-            return ClipExtent.Unknown;
-        var match = sequences.FirstOrDefault(s => s.Stc == item.Stc && s.Start <= item.In && item.Out <= s.End);
-        if (match is null)
-            return ClipExtent.Outside;
-        return sequences.Length == 1 && match.Start == item.In && match.End == item.Out
-            ? ClipExtent.Whole : ClipExtent.Part;
     }
 
     private static byte[] Read(FileInfo file)

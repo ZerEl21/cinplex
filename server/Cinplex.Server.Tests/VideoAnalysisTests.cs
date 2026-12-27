@@ -78,6 +78,44 @@ public sealed class VideoAnalysisTests
     }
 
     [TestMethod]
+    public async Task RecheckLegacyDiscTracksOnceWithoutReplacingTheVideoOrOtherFiles()
+    {
+        using var index = new CatalogTests.Index();
+        index.Add(1, "Other.mkv");
+        var source = index.Store.List()[0];
+        var disc = new TestDisc(Path.Combine(source.Path, "Фильм (2020)"));
+        disc.Stream("00001");
+        disc.Write("00020", ("00001", 0, 120_000_000));
+        File.WriteAllBytes(Path.Combine(disc.Info, "00001.clpi"),
+            TestDisc.WithLanguages(120_000_000, (0x1101, 0x81, "rus")));
+        await ScanAsync(index.Library, source, new Stub((_, _) => Success()));
+        var clip = index.Library.Titles(false).Select(t => index.Library.Card(false, t.Id)!)
+            .SelectMany(c => c.Sources).Single(s => s.Entry.Kind == EntryKind.BluRay);
+        index.Sql("""
+            UPDATE video_analysis SET tracks = json_remove(tracks, '$.Audio[0].Pid', '$.Subtitles[0].Pid');
+            """);
+        var failed = new Stub((_, _) => Task.FromResult(ProbeResult.Failure(ProbeIssue.Timeout)));
+        await ScanAsync(index.Library, source, failed);
+        CollectionAssert.AreEqual(new[] { "00001.M2TS" }, failed.Calls);
+        var before = index.Library.ClientVariant(clip.Variant)!.Entry;
+        Assert.AreEqual(3, before.Tracks!.Audio.Length);
+        var sample = FfprobeTests.Parse();
+        var probe = new Stub((_, _) => Task.FromResult(new ProbeResult(sample with
+        {
+            Video = sample.Video with { Width = 1 },
+            Tracks = new Tracks([sample.Tracks.Audio[1] with { Pid = 0x1101, Language = null }], [])
+        })));
+        await ScanAsync(index.Library, source, probe);
+        index.Restart();
+        await ScanAsync(index.Library, source, probe);
+        CollectionAssert.AreEqual(new[] { "00001.M2TS" }, probe.Calls);
+        var after = index.Library.ClientVariant(clip.Variant)!.Entry;
+        Assert.AreEqual(before.Video, after.Video);
+        Assert.AreEqual("rus", after.Tracks!.Audio.Single().Language);
+        Assert.AreEqual(0x1101, after.Tracks.Audio.Single().Pid);
+    }
+
+    [TestMethod]
     public async Task UpgradeAndRestartKeepManualPlaylistAndOnlyNewOrChangedFilesAreProbed()
     {
         using var temp = new TestFolders();

@@ -119,6 +119,43 @@ internal static partial class NavigationReader
         return result.ToArray();
     }
 
+    // В ProgramInfo язык относится к PID внутри клипа. При смене программы
+    // тот же PID может обозначать уже другую дорожку.
+    internal static Dictionary<int, ClipLanguage> ReadLanguages(ReadOnlySpan<byte> data)
+    {
+        Header(data, "HDMV"u8);
+        var sequence = Offset(data, 8);
+        var program = Offset(data, 12);
+        Require(sequence >= 40 && sequence + 4 + Section(data, sequence).Length <= program);
+        var table = Section(data, program);
+        Require(program + 4 + table.Length <= Offset(data, 16));
+        Require(table.Length >= 10 && table[1] == 1);
+        var result = new Dictionary<int, ClipLanguage>();
+        var position = 10;
+        for (var i = 0; i < table[8]; i++)
+        {
+            var pid = Word(table, position);
+            var length = Slice(table, position + 2, 1)[0];
+            var stream = Slice(table, position + 3, length);
+            position += 3 + length;
+            Require(stream.Length > 0 && pid is > 0 and < 0x1fff);
+            var offset = stream[0] switch
+            {
+                >= 0x80 and <= 0x86 or 0xa1 or 0xa2 => 2, // Аудиоформат и частота перед языком
+                0x90 => 1, // PGS
+                _ => 0
+            };
+            if (offset == 0)
+                continue;
+            var code = Slice(stream, offset, 3);
+            if (code.ContainsAnyExceptInRange((byte)'a', (byte)'z') || code.SequenceEqual("und"u8) ||
+                code.SequenceEqual("zxx"u8))
+                continue;
+            Require(result.TryAdd(pid, new ClipLanguage(offset == 2, Encoding.ASCII.GetString(code))));
+        }
+        return result;
+    }
+
     private static void Header(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature)
     {
         Require(data.Length >= 40 && data.StartsWith(signature));

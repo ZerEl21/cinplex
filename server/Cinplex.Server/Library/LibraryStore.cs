@@ -36,8 +36,8 @@ public sealed partial class LibraryStore(FolderStore folders)
             return null;
 
         var disc = trail[^1].Kind == EntryKind.BluRay ? ReadDisc(command, trail[^1].Id) : null;
-        if (disc?.Main is { } main)
-            trail[^1] = WithDiscAnalysis(command, trail[^1], main);
+        if (disc != null)
+            trail[^1] = WithDiscAnalysis(command, trail[^1], disc);
         command.Parameters.Clear();
         command.Parameters.AddWithValue("$source", source);
         command.Parameters.AddWithValue("$parent", trail[^1].Key);
@@ -54,6 +54,8 @@ public sealed partial class LibraryStore(FolderStore folders)
             WHERE e.source_id = $source AND e.parent_key = $parent AND e.present = 1
             """;
         var children = ReadEntries(command, includeAnalysis: true);
+        if (video != null && children.FindIndex(e => e.Id == video && e.Kind == EntryKind.Clip) is >= 0 and var index)
+            children[index] = WithClipLanguages(command, children[index], trail);
         ReadProgress(command, children.Append(trail[^1]));
         var cards = ReadTargets(command, children.Append(trail[^1]), video, episode);
         transaction.Commit();
