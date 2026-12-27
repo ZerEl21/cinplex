@@ -81,6 +81,19 @@ public sealed partial class TmdbTests
     }
 
     [TestMethod]
+    public async Task YearlessConfirmationUsesTheNameThatActuallyMatched()
+    {
+        var query = Undated(name: "Другой перевод");
+        query = query with { Title = query.Title with { FallbackNames = [new("Маяк")] } };
+        var result = await TmdbLookup.FindAsync(query, path =>
+            path.Contains("/search/") ? Reply(Search(80)) : Reply(YearlessDetails()));
+        var check = (NeedsConfirmation)result;
+        Assert.AreEqual("Маяк", check.CheckedTitle!.Name);
+        Assert.IsNull(check.CheckedTitle.FallbackNames);
+        Assert.AreEqual(query.Title.DurationMs, check.CheckedTitle.DurationMs);
+    }
+
+    [TestMethod]
     public async Task YearlessNamesAndIdsMustBeComplete()
     {
         Task<MovieResponse> Get(string path) => path.Contains("/search/") ? Reply(Search(80)) : Reply(YearlessDetails());

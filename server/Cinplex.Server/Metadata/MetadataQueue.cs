@@ -207,7 +207,7 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
             if (movies != null && result is NeedsSeriesConfirmation series && client == movies.Tmdb)
                 return await movies.ConfirmSeriesAsync(request, series.Candidate, token);
             if (movies != null && result is NeedsConfirmation check && client == movies.Tmdb)
-                return await movies.ConfirmAsync(request, check.Movie, token);
+                return await movies.ConfirmAsync(request with { Title = check.CheckedTitle ?? request.Title }, check.Movie, token);
             return result;
         }
         catch (Exception)

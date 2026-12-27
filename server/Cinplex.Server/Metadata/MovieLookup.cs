@@ -135,9 +135,7 @@ internal static class MovieLookup
         }
     }
 
-    internal static bool SafeName(string name) => name.Length is > 0 and <= 512 &&
-        !name.Any(char.IsControl) && !name.Contains('\\') && !name.Contains("://") &&
-        !name.StartsWith('/') && !name.Contains(":/");
+    internal static bool SafeName(string name) => ReleaseName.SafeForLookup(name);
 
     private static MatchIssue? Mismatch(TitleQuery title, Candidate movie, string? imdb, bool details, bool pk)
     {
@@ -174,10 +172,44 @@ internal static class MovieLookup
         return null;
     }
 
+    // Одинаковый ответ по ID можно сверить с другим написанием локально.
+    // При неопределённости, ошибке сети или конфликте ID не обходим проверку
+    // новым запросом. Для подтверждения без года передаём именно найденное имя.
+    internal static async Task<MetadataResult> FindByNamesAsync(string provider, MetadataRequest request,
+        Func<string, Task<MovieResponse>> get)
+    {
+        var responses = new Dictionary<string, MovieResponse>();
+        async Task<MovieResponse> Read(string path)
+        {
+            if (!responses.TryGetValue(path, out var response))
+                responses.Add(path, response = await get(path));
+            return response;
+        }
+
+        MetadataResult result = new NoMatch();
+        var first = new MovieName(request.Title.Name, request.Title.Alternate);
+        foreach (var name in request.Title.FallbackNames!.Prepend(first))
+        {
+            var title = request.Title with { Name = name.Name, Alternate = name.Alternate, FallbackNames = null };
+            var attempt = request with { Title = title };
+            result = provider == TmdbLookup.Source
+                ? await TmdbLookup.FindAsync(attempt, Read)
+                : await FindAsync(provider, attempt, Read);
+            if (result is NeedsConfirmation check)
+                return check with { CheckedTitle = title };
+            if (result is not (NoMatch { Reason: Rejection.NoMatch } or
+                NoMatch { Reason: Rejection.Conflict, Issue: MatchIssue.Name }))
+                break;
+        }
+        return result;
+    }
+
     internal static async Task<MetadataResult> FindAsync(string provider, MetadataRequest request,
         Func<string, Task<MovieResponse>> get)
     {
         var title = request.Title;
+        if (title.FallbackNames != null)
+            return await FindByNamesAsync(provider, request, get);
         if (title.Year == null)
             return await YearlessLookup.FindAsync(provider, request, get);
         if (title.Kind != "Movie" || string.IsNullOrWhiteSpace(title.Name) ||

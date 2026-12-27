@@ -5,8 +5,13 @@ namespace Cinplex.Server.Metadata;
 // Контракт операции над одной карточкой. Ни пути, ни локальные ID, ни журнал
 // распознавания не нужны поставщику. Подсказка ещё не является проверенной связью.
 internal sealed record ExternalId(string Namespace, string Value);
+internal sealed record MovieName(string Name, string? Alternate = null);
 internal sealed record TitleQuery(string Kind, string Name, string? Alternate, int? Year, IdHint[] Hints,
-    long? DurationMs = null, string[]? DiscNames = null);
+    long? DurationMs = null, string[]? DiscNames = null)
+{
+    // В отличие от пары переводов внутри одного имени это независимые попытки.
+    internal MovieName[]? FallbackNames { get; init; }
+}
 internal sealed record MetadataRequest(TitleQuery Title, ExternalId? KnownId, string? ETag, DateTime? LastModifiedUtc,
     string? Imdb = null, long[]? Candidates = null, bool Priority = false, long Configuration = 0,
     MovieTranslation? Translation = null, string? Tmdb = null, string? VerifiedOriginal = null,
@@ -37,7 +42,7 @@ internal sealed record MatchedTitle(ExternalId Id, string? Name, string? Origina
 }
 internal enum Rejection { NoMatch, Ambiguous, Conflict, MissingId, Incomplete }
 internal enum MatchIssue { EmptySearch, Name, SecondName, Type, Year, ExternalId, MultipleCandidates, IncompleteSearch, Duration, Confirmation, Season, Order }
-internal sealed record NeedsConfirmation(MatchedTitle Movie) : MetadataResult;
+internal sealed record NeedsConfirmation(MatchedTitle Movie, TitleQuery? CheckedTitle = null) : MetadataResult;
 internal sealed record CheckFilmTypes(MovieLookup.Candidate[] Matches) : MetadataResult;
 internal sealed record ConfirmedMovie(MatchedTitle Movie, string Verifier, long Revision,
     long? PrimaryRevision = null) : MetadataResult;

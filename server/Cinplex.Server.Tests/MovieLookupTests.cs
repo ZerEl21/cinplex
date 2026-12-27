@@ -14,6 +14,30 @@ public sealed class MovieLookupTests
         Task.FromResult(new MovieResponse(JsonSerializer.SerializeToElement(value), DateTime.UtcNow.AddDays(1)));
 
     [TestMethod]
+    [DataRow(MovieLookup.PK)]
+    [DataRow(MovieLookup.KU)]
+    public async Task ProviderCanConfirmFileNameAfterMissingEmbeddedName(string provider)
+    {
+        var pk = provider == MovieLookup.PK;
+        var request = Query("Свет вдали");
+        request = request with { Title = request.Title with { FallbackNames = [new("Маяк")] } };
+        object movie = pk ? new { id = 42, name = "Маяк", year = 2019, type = "movie" } :
+            new { kinopoiskId = 42, nameRu = "Маяк", year = 2019, type = "FILM" };
+        var calls = new List<string>();
+        var answer = await MovieLookup.FindAsync(provider, request, path =>
+        {
+            calls.Add(Uri.UnescapeDataString(path));
+            if (!path.Contains('?'))
+                return Reply(movie);
+            return Reply(pk ? new { docs = new[] { movie } } : new { items = new[] { movie } });
+        });
+        Assert.AreEqual(new ExternalId(MovieLookup.KpId, "42"), ((MatchedTitle)answer).Id);
+        Assert.HasCount(3, calls);
+        Assert.Contains("Свет вдали", calls[0]);
+        Assert.Contains("Маяк", calls[1]);
+    }
+
+    [TestMethod]
     public void FullSizeYandexBackdropComesBeforeTheOriginalApiLink()
     {
         const string prefix = "https://cdnrrviubnyuntopbez5.svc.cdn.yandex.net/get-ott/1234/abcde/";

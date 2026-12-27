@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Cinplex.Server.Recognition;
 
 internal enum NameKind { Unknown, Movie, Episode }
@@ -56,6 +58,9 @@ internal sealed class NamePart(NameSource source)
     public List<IdHint> Ids { get; set; } = [];
     public NameDecision? Problem { get; set; }
     public string? ContainerTitle { get; set; }
+    // Участвует в поиске, но не связывает локальные копии по спорному имени.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SearchOnly { get; set; }
     public string? AbbreviatedTitle { get; set; }
     public string? Cover { get; set; }
     public int? CoverIndex { get; set; }
@@ -65,7 +70,7 @@ internal sealed class NamePart(NameSource source)
 
 internal sealed record VideoName(NameDecision Decision, params NamePart[] Evidence)
 {
-    internal const int RulesVersion = 8;
+    internal const int RulesVersion = 9;
 
     internal NameKind Kind => Decision switch
     {
@@ -76,7 +81,7 @@ internal sealed record VideoName(NameDecision Decision, params NamePart[] Eviden
 
     // Сначала файл, затем только относящиеся к нему папки.
     internal IEnumerable<NamePart> Used => Evidence.Where(p => p.Ignored == null);
-    internal NameTitle[] Titles { get; } = Evidence.Where(p => p.Ignored == null)
+    internal NameTitle[] Titles { get; } = Evidence.Where(p => p.Ignored == null && !p.SearchOnly)
         .SelectMany(p => p.Titles).DistinctBy(t => t.Key).ToArray();
     internal int? Year => Used.Select(p => p.Year).FirstOrDefault(y => y.HasValue);
     internal int? Season => Used.Select(p => p.Season).FirstOrDefault(s => s.HasValue);

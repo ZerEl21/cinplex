@@ -11,6 +11,10 @@ internal sealed record ArtworkImage(string Key, string Mime, int Width, int Heig
 
 internal sealed class ArtworkCache(string dataDirectory)
 {
+    // У заглушки Кинопоиска со знаком «К» полноценные размеры и контраст.
+    // Сверяем содержимое, поскольку по тому же адресу может появиться настоящий фон.
+    internal const string KinopoiskBackdropPlaceholder = "556FE656E0F8B8AE58C9535E40969F9ECD959CEB995971334898FD77145C3A57";
+
     private int pruneRequested;
     internal void RequestPrune() => Interlocked.Exchange(ref pruneRequested, 1);
     internal bool TakePruneRequest() => Interlocked.Exchange(ref pruneRequested, 0) != 0;
@@ -43,6 +47,9 @@ internal sealed class ArtworkCache(string dataDirectory)
         }
         if (candidate.Score(w, h) <= 0)
             return null;
+        var key = Convert.ToHexString(SHA256.HashData(bytes));
+        if (candidate.Role == ArtworkRole.Backdrop && key == KinopoiskBackdropPlaceholder)
+            return null;
         try
         {
             using var stream = new MemoryStream(input, writable: false);
@@ -51,7 +58,7 @@ internal sealed class ArtworkCache(string dataDirectory)
                 image.RawFormat.Guid != (png ? ImageFormat.Png : ImageFormat.Jpeg).Guid ||
                 !Visible(bitmap, candidate.Role == ArtworkRole.Logo))
                 return null;
-            return new(Convert.ToHexString(SHA256.HashData(bytes)), mime, w, h, bytes.Length);
+            return new(key, mime, w, h, bytes.Length);
         }
         catch (Exception error) when (error is ArgumentException or ExternalException or OutOfMemoryException or InvalidOperationException)
         {

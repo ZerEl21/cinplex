@@ -1,4 +1,5 @@
 using Cinplex.Server.Library;
+using Cinplex.Server.Metadata;
 using Cinplex.Server.Probe;
 using Cinplex.Server.Recognition;
 using Index = Cinplex.Server.Tests.CatalogTests.Index;
@@ -43,9 +44,7 @@ public sealed class ContainerRecognitionTests
 
     [TestMethod]
     [DataRow("Море.2019.mkv", "Море (2022)", "ConflictingYear")]
-    [DataRow("Море.2019.mkv", "Волна (2019)", "ConflictingTitle")]
     [DataRow("Море.2019.mkv", "Sea Part Two (2019)", "ConflictingTitle")]
-    [DataRow(@"Море (2022)\Sea.2022.mkv", "Wave (2022)", "ConflictingTitle")]
     [DataRow("Море.2019.[kp-44].mkv", "Море (2019) [kp-45]", "ConflictingId")]
     [DataRow("Море.S01E01.mkv", "Море.S02E01", "ConflictingSeason")]
     [DataRow("Море.S01E01.mkv", "Море.S01E02", "ConflictingEpisodes")]
@@ -60,6 +59,75 @@ public sealed class ContainerRecognitionTests
         Assert.AreEqual(decision, index.Sql("SELECT decision FROM recognition_results WHERE kind = 'Video'"));
         Assert.AreEqual(title, index.Sql("SELECT json_extract(evidence,'$[#-1].ContainerTitle') FROM recognition_results WHERE kind = 'Video'"));
         Assert.IsNotNull(index.Sql("SELECT video FROM video_analysis"));
+    }
+
+    [TestMethod]
+    [DataRow("Море.2019.mkv", "Волна (2019)", "Волна", "Море")]
+    [DataRow("Море.2019.mkv", "Волна", "Волна", "Море")]
+    [DataRow("Sea.Wave.2019.mkv", "Sea: Wave 2019 BDRemux 2160p", "Sea: Wave", "Sea Wave")]
+    [DataRow("Море.2019.mkv", "Sea (2019)", "Sea", "Море")]
+    [DataRow(@"Море (2022)\Sea.2022.mkv", "Wave (2022)", "Wave", "Sea", "Море")]
+    public void MovieTriesContainerThenFileThenRelevantFolder(string path, string title,
+        string preferred, string file, string? folder = null)
+    {
+        using var index = new Index();
+        index.Add(1, path);
+        var pending = Pending(index);
+        var id = index.Movie.Title.Id;
+        var client = new TestProvider();
+        var store = new MetadataStore(index.Store, client.Name);
+        store.Reconcile(default);
+        var now = DateTime.UtcNow;
+        Assert.IsTrue(store.Complete(store.Take(now, 1)!, new NoMatch(), now, client));
+        Assert.IsTrue(index.Library.TrySaveVideo(1, pending, Result(title, true), default));
+        store.Reconcile(default);
+        Assert.AreEqual(id, index.Movie.Title.Id);
+        var attempt = store.Take(now, 1)!;
+        Assert.AreEqual(preferred, attempt.Request.Title.Name);
+        Assert.IsNull(attempt.Request.Title.Alternate);
+        CollectionAssert.AreEqual(folder == null ? new[] { file } : new[] { file, folder },
+            attempt.Request.Title.FallbackNames!.Select(n => n.Name).ToArray());
+        Assert.IsTrue(store.Complete(attempt, new NoMatch(), now, client));
+        index.Scan(1);
+        store.Reconcile(default);
+        Assert.IsNull(store.Take(now, 1));
+    }
+
+    [TestMethod]
+    public void PairedContainerTitleStaysOneAttemptAndLocalNamesRemainSeparate()
+    {
+        using var index = new Index();
+        index.Add(1, "Утёс.2019.mkv");
+        var pending = Pending(index);
+        Assert.IsTrue(index.Library.TrySaveVideo(1, pending, Result("Маяк (Beacon) (2019)"), default));
+        var store = new MetadataStore(index.Store, "test");
+        store.Reconcile(default);
+        var title = store.Take(DateTime.UtcNow, 1)!.Request.Title;
+        Assert.AreEqual("Маяк", title.Name);
+        Assert.AreEqual("Beacon", title.Alternate);
+        Assert.AreEqual(new MovieName("Утёс"), title.FallbackNames!.Single());
+        Assert.AreEqual("Утёс", index.Movie.Title.Name);
+    }
+
+    [TestMethod]
+    public void SearchSpellingDoesNotMergeFilesAndUnusableTagsStayLocal()
+    {
+        using var index = new Index();
+        index.Add(1, "Море.2019.mkv");
+        var file = Pending(index);
+        index.Add(2, "Волна.2019.mkv");
+        index.Scan(2);
+        Assert.IsTrue(index.Library.TrySaveVideo(1, file, Result("Волна (2019)"), default));
+        Assert.HasCount(2, index.Movies);
+        Assert.IsTrue(index.Movies.All(t => t.Variants == 1));
+        foreach (var tag in new[] { "https://example.org/release", @"D:\Видео\Волна", "Downloads", "BDRemux 2160p" })
+        {
+            const string path = "Море.2019.mkv";
+            var name = VideoNameParser.WithContainer(VideoNameParser.Parse(path), path, new(tag, [], "None"));
+            Assert.AreEqual(NameKind.Movie, name.Kind);
+            Assert.AreEqual("Море", name.Titles.Single().Text);
+            Assert.IsFalse(name.Used.Any(p => p.Source == NameSource.Container && p.Titles.Length != 0));
+        }
     }
 
     [TestMethod]

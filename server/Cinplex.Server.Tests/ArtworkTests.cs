@@ -388,6 +388,83 @@ public sealed class ArtworkTests
     }
 
     [TestMethod]
+    [DataRow("Sea: Beacon", false)]
+    [DataRow("Свет маяка", false)]
+    [DataRow("Sea: Beacon", true)]
+    public async Task LateMovieTitleKeepsVerifiedImagesDuringRecheckAndUpgrade(string embedded, bool upgrade)
+    {
+        using var index = new Index();
+        index.Add(1, "Sea.Beacon.2019.BDRemux.mkv");
+        var pending = index.Library.PendingVideos(1, index.Scan(1), default).Files.Single();
+        var api = new Fixture();
+        using var clients = api.Build(index);
+        var store = await api.Prepare(index, clients, Tm, Pk);
+        await Run(index, clients);
+        var original = index.Movie.Title;
+        Assert.AreEqual(Pk, original.BackgroundImage!.Provider);
+        Assert.IsNotNull(original.Logo);
+        var analysis = new ProbeResult(FfprobeTests.Parse())
+        {
+            Metadata = new(embedded + " (2019) BDRemux", [], "Ready", Poster: new string('A', 64))
+        };
+        if (upgrade)
+            index.Sql("UPDATE metadata_snapshots SET original_name = 'Sea: Beacon'");
+        Assert.IsTrue(index.Library.TrySaveVideo(1, pending, analysis, default));
+        if (upgrade)
+        {
+            // Состояние версии 8. Карточка стала локальной, но проверенная
+            // связь и изображения ещё хранятся под тем же ID.
+            index.Sql("""
+                UPDATE recognition_results SET rules_version=8, recognized=0, decision='ConflictingTitle', reason='LocalPoster';
+                UPDATE titles SET year=NULL, signature='local:' || (SELECT variant_id FROM catalog_links);
+                UPDATE metadata_inputs SET active=0, dirty=0, movie_search=NULL;
+                """);
+            Assert.IsEmpty(index.Movies);
+            index.Restart();
+            Assert.AreEqual(1, index.Library.BackfillCatalog(default).Sum());
+            store = new MetadataStore(index.Store, Tm, clients);
+        }
+        void Check()
+        {
+            var title = index.Movie.Title;
+            Assert.AreEqual(original.Id, title.Id);
+            Assert.AreEqual(original.Backdrop, title.Backdrop);
+            Assert.AreEqual(original.Logo, title.Logo);
+            Assert.AreEqual(original.PosterUrl, title.PosterUrl);
+            Assert.AreEqual(pending.VariantId, index.Movie.Sources.Single().Variant);
+            Assert.IsNotNull(index.Library.Artwork(title.Id, "Backdrop", -1, 0,
+                title.Backdrop!.Split('/').Last(), () => { }));
+        }
+        Check();
+        store.Reconcile(default);
+        var now = DateTime.UtcNow;
+        var revision = clients.Tmdb.Revision!.Value;
+        var job = store.Take(now, revision);
+        if (upgrade)
+        {
+            Assert.IsNull(job);
+            Assert.IsEmpty(index.Library.BackfillCatalog(default));
+        }
+        else
+        {
+            Assert.IsNotNull(job);
+            Assert.AreEqual(embedded, job.Request.Title.Name);
+            Assert.AreEqual(new ExternalId(Tm, "80"), job.Request.KnownId);
+            Check();
+            Assert.IsTrue(store.Complete(job, new RetryLater(), now, clients.Tmdb));
+            Check();
+            var retry = store.Take(now.AddHours(1), revision)!;
+            Assert.IsTrue(store.Complete(retry, new NoMatch(Rejection.Conflict, Issue: MatchIssue.Name),
+                now.AddHours(1), clients.Tmdb));
+        }
+        index.Scan(1);
+        store.Reconcile(default);
+        Check();
+        Assert.IsNull(store.Take(now.AddHours(2), revision));
+        Assert.IsNull(index.Sql("PRAGMA foreign_key_check"));
+    }
+
+    [TestMethod]
     public async Task ManualRefreshReplacesFreshPosterAndRechecksIndefiniteBackdrop()
     {
         using var index = new Index();
@@ -933,6 +1010,54 @@ public sealed class ArtworkTests
         Assert.IsNull(index.Library.Artwork(old.Id, "Backdrop", -1, 0, key, () => { }));
         index.Restart();
         Assert.IsNull(store.TakeArtwork(DateTime.UtcNow.AddSeconds(5)));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CachedKinopoiskPlaceholderIsRemovedOnceAndOnlyBackdropIsRepaired(bool retryPending)
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var api = new Fixture { MainWidth = 3840, PkWidth = 1920 };
+        using var clients = api.Build(index);
+        var store = await api.Prepare(index, clients, Tm, Pk);
+        await Run(index, clients);
+        var old = index.Movie.Title;
+        Assert.AreEqual(Pk, old.BackgroundImage!.Provider);
+        var original = old.Backdrop!.Split('/').Last();
+        var placeholder = ArtworkCache.KinopoiskBackdropPlaceholder;
+        Assert.IsTrue(ArtworkCache.ValidKey(placeholder));
+        Assert.AreNotEqual(original, placeholder);
+        var due = DateTime.UtcNow.AddMinutes(30).Ticks;
+        // Старая версия уже приняла заглушку. Для миграции достаточно
+        // сохранённого SHA-256, сам файл в тестовый набор не входит.
+        index.Sql($"""
+            UPDATE artwork_files SET file_key = '{placeholder}' WHERE role = 'Backdrop';
+            UPDATE artwork_jobs SET next_utc = {due}, failures = {(retryPending ? 1 : 0)};
+            """);
+        index.Restart();
+        Assert.IsNull(index.Movie.Title.Backdrop);
+        Assert.IsNull(index.Library.Artwork(old.Id, "Backdrop", -1, 0, placeholder, () => { }));
+        Assert.AreEqual(retryPending ? due : 0L, index.Sql("SELECT next_utc FROM artwork_jobs"));
+        Assert.AreEqual(2L, index.Sql("SELECT count(*) FROM artwork_files"));
+        Assert.AreEqual(old.PosterUrl, index.Movie.Title.PosterUrl);
+        Assert.AreEqual(old.Logo, index.Movie.Title.Logo);
+
+        api.Calls.Clear();
+        api.NoApi = true;
+        api.PkWidth = 1280;
+        await Run(index, clients, force: retryPending);
+        CollectionAssert.AreEqual(new[] { TmdbImages.Source + "/get-ott/123/abc123/orig",
+            TmdbImages.Source + "/t/p/original/main.jpg" }, api.Calls);
+        var updated = index.Movie.Title;
+        Assert.AreEqual((Tm, 3840), (updated.BackgroundImage!.Provider, updated.BackgroundImage.Width));
+        Assert.AreEqual((old.Id, old.PosterUrl, old.Logo), (updated.Id, updated.PosterUrl, updated.Logo));
+        Assert.AreEqual(0L, index.Sql("SELECT failures FROM artwork_jobs"));
+        index.Restart();
+        Assert.IsNull(store.TakeArtwork(DateTime.UtcNow.AddSeconds(5)));
+        Assert.AreEqual(updated.Backdrop, index.Movie.Title.Backdrop);
     }
 
     [TestMethod]

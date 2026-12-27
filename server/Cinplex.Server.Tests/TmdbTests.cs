@@ -80,6 +80,41 @@ public sealed partial class TmdbTests
     }
 
     [TestMethod]
+    [DataRow("hit", 2)]
+    [DataRow("fallback", 3)]
+    [DataRow("folder", 4)]
+    [DataRow("known", 1)]
+    [DataRow("ambiguous", 3)]
+    public async Task IndependentMovieNamesStopAtFirstVerifiedResult(string mode, int count)
+    {
+        var query = Query(mode is "hit" or "ambiguous" ? "The Lighthouse" : "Beacon");
+        query = query with
+        {
+            Title = query.Title with { FallbackNames = [new(mode == "folder" ? "Old Name" : "Маяк"), new("Свет вдали")] },
+            KnownId = mode == "known" ? new(Tm, "80") : null
+        };
+        var requests = new List<string>();
+        var result = await TmdbLookup.FindAsync(query, path =>
+        {
+            requests.Add(Uri.UnescapeDataString(path));
+            if (path.StartsWith("3/movie/"))
+                return Reply(Details(path.StartsWith("3/movie/81?") ? 81 : 80));
+            if (mode == "ambiguous")
+                return Reply(Search(80, 81));
+            return Reply(path.Contains("Beacon") || path.Contains("Old%20Name") ? Search() : Search(80));
+        });
+        Assert.HasCount(count, requests);
+        if (mode == "ambiguous")
+            Assert.AreEqual(Rejection.Ambiguous, ((NoMatch)result).Reason);
+        else
+            Assert.AreEqual(new ExternalId(Tm, "80"), ((MatchedTitle)result).Id);
+        if (mode != "known")
+            Assert.Contains("query=" + query.Title.Name + "&", requests[0]);
+        if (mode == "folder")
+            Assert.Contains("query=Свет вдали&", requests[2]);
+    }
+
+    [TestMethod]
     [DataRow("Маяк", null)]
     [DataRow("Свет вдали", "The Lighthouse")]
     [DataRow("Маяк у моря", "The Lighthouse")]

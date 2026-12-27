@@ -13,7 +13,11 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
     internal const int RulesVersion = 1;
     internal const int BatchSize = 64;
 
-    private sealed record Input(TitleQuery Query, string Fingerprint);
+    private sealed record Input(TitleQuery Query, string Fingerprint, string? MovieSearch = null,
+        string? PathFingerprint = null);
+
+    private static string Fingerprint(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     // Нужна хотя бы одна действующая связь. Проверяем её по тем же правилам,
     // что и панель. Для поиска без года допускаем только чистый MissingYear.
@@ -54,18 +58,48 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
         if (hints.GroupBy(h => h.Provider).Any(g => g.Count() > 1))
             return null;
 
-        var duration = kind == "Movie" ? MovieDuration(command, title) : null;
-        return new(new(kind, name, alternate, year, hints, duration),
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature))));
+        var (duration, single) = kind == "Movie" ? ReadMovie(command, title) : default;
+        var input = new Input(new(kind, name, alternate, year, hints, duration), Fingerprint(signature));
+        return single == null ? input : MovieNames(input, single);
+    }
+
+    // У разных копий могут быть разные теги. Не объявляем одну копию главной
+    // и не ослабляем проверку пары названий, записанной в одном источнике.
+    private static Input MovieNames(Input input, VideoName parsed)
+    {
+        var parts = parsed.Used.Where(p => p.Titles.Length != 0).ToArray();
+        if (!parts.Any(p => p.Source == NameSource.Container))
+            return input;
+        var names = parts.OrderBy(p => p.Source == NameSource.Container ? 0 : p.Source == NameSource.File ? 1 : 2)
+            .Select(p => new MovieName(p.Titles[0].Text, p.Titles.ElementAtOrDefault(1)?.Text))
+            .DistinctBy(Keys).ToArray();
+        if (names.Length < 2)
+            return input;
+        var query = input.Query with
+        {
+            Name = names[0].Name,
+            Alternate = names[0].Alternate,
+            FallbackNames = names[1..]
+        };
+        var path = new VideoName(parsed.Decision, parsed.Evidence.Where(p => p.Source != NameSource.Container).ToArray());
+        var previous = path.Kind == NameKind.Movie && path.Year == query.Year &&
+            path.Used.SelectMany(p => p.Ids).ToHashSet().SetEquals(query.Hints)
+            ? Fingerprint(CatalogMatcher.Signature(path)) : null;
+        return new(query, input.Fingerprint, Fingerprint(JsonSerializer.Serialize(names.Select(Keys))), previous);
+
+        static MovieName Keys(MovieName pair) => new(MovieLookup.Key(pair.Name),
+            pair.Alternate == null ? null : MovieLookup.Key(pair.Alternate));
     }
 
     // У нескольких копий нет «главной». Применяем хронометраж только
     // при согласии всех действующих вариантов, без дополнений и старых ревизий.
-    private static long? MovieDuration(SqliteCommand command, long title)
+    private static (long? Duration, VideoName? Single) ReadMovie(SqliteCommand command, long title)
     {
+        VideoName? single = null;
         Prepare(command, """
             SELECT r.entry_id, r.playlist, CASE WHEN a.video IS NOT NULL THEN json_extract(a.video, '$.DurationMs')
-                WHEN a.issue = 'Waiting' THEN json_extract(a.preview, '$.Video.DurationMs') END
+                WHEN a.issue = 'Waiting' THEN json_extract(a.preview, '$.Video.DurationMs') END,
+                CASE WHEN r.embedded_revision IS NOT NULL AND COUNT(*) OVER () = 1 THEN r.evidence END, r.decision
 
             """ + LibraryStore.ActiveLinks + """
             LEFT JOIN video_analysis a ON e.kind = 'Video' AND a.entry_id = e.id AND a.data_revision = e.data_revision
@@ -78,17 +112,19 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
         {
             while (rows.Read())
             {
+                if (!rows.IsDBNull(3))
+                    single = CatalogWriter.ReadName(rows.GetString(4), rows.GetString(3));
                 if (!rows.IsDBNull(1))
                     discs.Add((rows.GetInt64(0), rows.GetString(1)));
                 else if (rows.IsDBNull(2) || !Agree(rows.GetInt64(2)))
-                    return null;
+                    return (null, single);
             }
         }
         foreach (var (entry, number) in discs)
             if (LibraryStore.ReadDisc(command, entry)?.Main is not { } main ||
                 main.Number != number || !Agree((main.Duration + 22) / 45))
-                return null;
-        return duration;
+                return (null, single);
+        return (duration, single);
 
         bool Agree(long value)
         {
@@ -146,7 +182,49 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
             parsed.Edition,
             discNames
         });
-        return new(query, Convert.ToHexString(SHA256.HashData(bytes)));
+        var input = new Input(query, Convert.ToHexString(SHA256.HashData(bytes)));
+        return parsed.YearlessFile ? MovieNames(input, parsed) : input;
+    }
+
+    // Удаление и вставка catalog_links помечают карточку dirty. До публикации
+    // анализа возвращаем проверенную связь, если изменилось лишь написание.
+    // Новое поколение уже исключает запоздавшие ответы старой попытки.
+    internal static void KeepConfirmedMovie(SqliteCommand command, long title)
+    {
+        Prepare(command, """
+            SELECT fingerprint, namesake_ms, movie_search FROM metadata_inputs i
+            WHERE title_id = $id AND dirty AND rules_version = $rules AND fingerprint IS NOT NULL
+              AND EXISTS (SELECT 1 FROM metadata_links WHERE title_id = $id AND object_type = 'Movie')
+            """, ("$id", title), ("$rules", RulesVersion));
+        using var row = command.ExecuteReader();
+        if (!row.Read())
+            return;
+        var fingerprint = row.GetString(0);
+        long? duration = row.IsDBNull(1) ? null : row.GetInt64(1);
+        var search = row.IsDBNull(2) ? null : row.GetString(2);
+        row.Close();
+        var input = ReadInput(command, title);
+        if (input == null || fingerprint != input.Fingerprint && fingerprint != input.PathFingerprint ||
+            duration != null && duration != input.Query.DurationMs)
+            return;
+
+        Execute(command, """
+            UPDATE metadata_inputs SET active = 1, dirty = 0, fingerprint = $hash, movie_search = $search
+            WHERE title_id = $id
+            """, ("$id", title), ("$hash", input.Fingerprint), ("$search", input.MovieSearch));
+        if (input.MovieSearch != null && input.MovieSearch != search)
+        {
+            // Уточняем по известному ID, только если новое имя ещё не подтверждено.
+            // Не сбиваем запланированный повтор после ошибки и ручное обновление.
+            Execute(command, """
+                UPDATE metadata_jobs AS j SET next_attempt_utc = 0
+                WHERE j.title_id = $id AND j.kind = 'Title' AND j.status = 'Ready' AND NOT j.manual
+                  AND EXISTS (SELECT 1 FROM metadata_links l JOIN metadata_snapshots s
+                    USING(provider, id_namespace, object_type, external_id, language)
+                    WHERE l.title_id = j.title_id AND l.provider = j.provider AND s.role = 'Title'
+                      AND s.name IS NOT $name AND s.original_name IS NOT $name)
+                """, ("$id", title), ("$name", input.Query.Name));
+        }
     }
 
     // Курсор нужен только на время запуска. После прерывания сама запись
@@ -203,10 +281,12 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
             var input = ReadInput(command, id);
             Prepare(command, """
                 SELECT fingerprint IS NOT $hash OR rules_version IS NOT $rules
+                    OR (movie_search IS NOT $search AND NOT EXISTS (
+                        SELECT 1 FROM metadata_links WHERE title_id = $id))
                     OR (namesake_ms IS NOT NULL AND namesake_ms IS NOT $duration)
                 FROM metadata_inputs WHERE title_id = $id
                 """, ("$hash", input?.Fingerprint), ("$rules", RulesVersion), ("$id", id),
-                ("$duration", input?.Query.DurationMs));
+                ("$duration", input?.Query.DurationMs), ("$search", input?.MovieSearch));
             if (input != null && command.ExecuteScalar() is 1L)
             {
                 // Новое основание отменяет в том числе отрицательные результаты
@@ -218,12 +298,14 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
                     """, ("$id", id));
             }
             Execute(command, """
-                INSERT INTO metadata_inputs(title_id, dirty, active, fingerprint, rules_version)
-                VALUES ($id, 0, $active, $hash, $rules)
+                INSERT INTO metadata_inputs(title_id, dirty, active, fingerprint, rules_version, movie_search)
+                VALUES ($id, 0, $active, $hash, $rules, $search)
                 ON CONFLICT(title_id) DO UPDATE SET dirty = 0, active = $active,
                     fingerprint = COALESCE($hash, fingerprint),
+                    movie_search = CASE WHEN $active THEN $search ELSE movie_search END,
                     rules_version = CASE WHEN $active THEN $rules ELSE rules_version END
-                """, ("$id", id), ("$active", input != null), ("$hash", input?.Fingerprint), ("$rules", RulesVersion));
+                """, ("$id", id), ("$active", input != null), ("$hash", input?.Fingerprint), ("$rules", RulesVersion),
+                ("$search", input?.MovieSearch));
             if (input == null)
                 continue;
             if (input.Query is { Kind: "Movie", Year: not null, DurationMs: > 0 })

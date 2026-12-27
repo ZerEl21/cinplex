@@ -1,3 +1,4 @@
+using Cinplex.Server.Metadata;
 using Cinplex.Server.Recognition;
 
 namespace Cinplex.Server.Library;
@@ -64,6 +65,13 @@ internal sealed partial class CatalogWriter
             {
                 Link(extra, "Extra", title);
                 Result(extra.Entry, true, "UniqueOwner");
+            }
+            if (!group.Series && group.Items is [var movie] &&
+                movie.Name.Evidence.Any(p => p.Source == NameSource.Container))
+            {
+                using var command = transaction.Connection!.CreateCommand();
+                command.Transaction = transaction;
+                MetadataStore.KeepConfirmedMovie(command, title);
             }
         }
     }

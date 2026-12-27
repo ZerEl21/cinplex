@@ -80,6 +80,10 @@ internal static class ReleaseName
         return separators.Replace(text, " ").Trim(' ', '.', '-', '–', '—', ',');
     }
 
+    internal static bool SafeForLookup(string name) => name.Length is > 0 and <= 512 &&
+        !name.Any(char.IsControl) && !name.Contains('\\') && !name.Contains("://") &&
+        !name.StartsWith('/') && !name.Contains(":/");
+
     internal static bool IsYear(string value) =>
         value.Length == 4 && int.TryParse(value, out var year) && year is >= 1888 and <= 2028;
 

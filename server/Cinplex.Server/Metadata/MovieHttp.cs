@@ -185,7 +185,7 @@ internal sealed partial class MovieProvider
                 return await MovieLookup.FindAsync(Name, request, Get);
             var result = await TmdbLookup.FindAsync(request, Get);
             if (result is NeedsConfirmation check)
-                return new NeedsConfirmation(Schedule(check.Movie));
+                return check with { Movie = Schedule(check.Movie) };
             return result is MatchedTitle match ? Schedule(match) : result;
 
             // Обновляем по ID, пока связь ещё разрешено использовать. Запас

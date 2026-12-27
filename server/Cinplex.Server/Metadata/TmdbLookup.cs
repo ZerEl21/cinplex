@@ -18,6 +18,8 @@ internal static class TmdbLookup
     internal static async Task<MetadataResult> FindAsync(MetadataRequest request, Func<string, Task<MovieResponse>> get)
     {
         var title = request.Title;
+        if (title.FallbackNames != null)
+            return await FindByNamesAsync(Source, request, get);
         if (title.Year == null)
             return await YearlessLookup.FindAsync(Source, request, get);
         if (title.Kind != "Movie" || string.IsNullOrWhiteSpace(title.Name) ||

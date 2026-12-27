@@ -195,6 +195,7 @@ public sealed class FolderStore
         command.ExecuteNonQuery();
         AddColumn("metadata_inputs", "episode_fingerprint", "TEXT");
         AddColumn("metadata_inputs", "namesake_ms", "INTEGER");
+        AddColumn("metadata_inputs", "movie_search", "TEXT");
         AddColumn("metadata_snapshots", "imdb_id", "TEXT");
         AddColumn("metadata_snapshots", "backdrop", "TEXT");
         AddColumn("metadata_snapshots", "tmdb_id", "TEXT");
@@ -273,17 +274,19 @@ public sealed class FolderStore
                         WHERE t.kind = 'Series' AND a.season = -1 AND a.role = 'Poster'))
                 OR title_id IN (
                     SELECT title_id FROM artwork_files WHERE role = 'Backdrop'
-                      AND (width < $width OR height < $height))
+                      AND (width < $width OR height < $height OR file_key = $placeholder))
                 OR title_id IN (
                     SELECT g.title_id FROM artwork_galleries g
                     WHERE g.provider = $tmdb AND g.season = -1 AND json_array_length(g.candidates) > 0
                       AND json_extract(g.candidates, '$[0].Primary') IS NULL));
-            DELETE FROM artwork_files WHERE role = 'Backdrop' AND (width < $width OR height < $height);
+            DELETE FROM artwork_files WHERE role = 'Backdrop'
+              AND (width < $width OR height < $height OR file_key = $placeholder);
             """;
         command.Parameters.AddWithValue("$backdrop", MetadataStore.BackdropVersion);
         command.Parameters.AddWithValue("$artwork", MetadataStore.ArtworkVersion);
         command.Parameters.AddWithValue("$width", ArtworkCandidate.BackdropWidth);
         command.Parameters.AddWithValue("$height", ArtworkCandidate.BackdropHeight);
+        command.Parameters.AddWithValue("$placeholder", ArtworkCache.KinopoiskBackdropPlaceholder);
         command.ExecuteNonQuery();
         MetadataStore.UpgradeEpisodeNames(command);
         transaction.Commit();

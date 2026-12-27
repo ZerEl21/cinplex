@@ -49,6 +49,8 @@ internal sealed class CatalogMatcher
     private static string Signature(IEnumerable<KeyValuePair<string, string>> fields) =>
         JsonSerializer.Serialize(fields.Distinct().OrderBy(p => p.Key, StringComparer.Ordinal));
 
+    internal static string Signature(VideoName name) => Signature(Facts(name));
+
     // В сигнатуре распознанной группы уже есть объединение Facts из Used.
     // Не приходится вновь разбирать журнал каждой серии ради тех же ID.
     internal static IdHint[] Hints(string signature) =>
@@ -122,7 +124,7 @@ internal sealed class CatalogMatcher
     {
         // Сотни серий с одинаковыми признаками участвуют в сравнении один раз.
         var candidates = items.Where(i => i.Name.Kind != NameKind.Unknown)
-            .GroupBy(i => Signature(Facts(i.Name))).Select(g => new Candidate(g.ToArray())).ToArray();
+            .GroupBy(i => Signature(i.Name)).Select(g => new Candidate(g.ToArray())).ToArray();
         var index = candidates.SelectMany(c => c.Name.Titles.Select(n => (n.Key, Candidate: c)))
             .ToLookup(p => p.Key, p => p.Candidate);
         var remaining = new HashSet<Candidate>();
