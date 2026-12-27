@@ -345,9 +345,14 @@ public sealed class AutoScanTests
         File.WriteAllText(Path.Combine(title, "интервью.mkv"), "x");
         await lib.Start();
         var id = lib.Children().Single().Id;
+        // Публикуем готовый диск одним перемещением. При записи M2TS на месте
+        // позднее событие записи может вызвать повторный анализ ещё до смены CLPI.
+        var staged = new TestDisc(lib.Temp.Create("Подготовка"));
+        staged.Stream("00001");
+        var playlist = staged.Write("00020", ("00001", 0, 120_000_000));
+        Directory.Move(staged.Bdmv, Path.Combine(title, Path.GetFileName(staged.Bdmv)));
         var disc = new TestDisc(title);
-        disc.Stream("00001");
-        var mpls = disc.Write("00020", ("00001", 0, 120_000_000));
+        var mpls = Path.Combine(disc.Playlists, Path.GetFileName(playlist));
         await Until(() => lib.Index.Browse(1, id)?.Trail.Last().Video != null);
         var main = lib.Index.Browse(1, id)!.Disc!.Main!;
         Assert.IsTrue(lib.Index.SetPlaylist(1, id, main.Number, main.TimelineKey()));
