@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Cinplex.Server.BluRay;
 using Cinplex.Server.Library;
+using Cinplex.Server.Sources;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Net.Http.Headers;
 
@@ -17,6 +19,43 @@ internal static class VideoEndpoint
         app.MapMethods("/media/{variantId:long}", ["HEAD"],
             (long variantId, HttpContext context, LibraryStore library) => Serve(variantId, null, context, library));
         app.MapMethods("/media/{variantId:long}/{version}", ["GET", "HEAD"], Serve);
+        app.MapGet("/media/{variantId:long}/{version}/index", Index);
+    }
+
+    private static async Task Index(long variantId, string version, HttpContext context, LibraryStore library)
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        if (ReadVersion(context, variantId, version) is not { Download: null, Montage: null } expected)
+            return;
+        using var reading = context.RequestServices.GetRequiredService<PlaybackGuard>().TryRead();
+        if (reading == null)
+            return;
+        using var video = library.OpenVideo(variantId, expected, context.RequestAborted);
+        if (video?.ClipInfoPath is not { } path)
+            return;
+        using var stopped = video.SourceStopped.Register(context.Abort);
+        byte[] body;
+        try
+        {
+            var file = new FileInfo(path);
+            if (!MediaFolder.CanUse(file.DirectoryName!) || file.Length > DiscAnalyzer.MaxFileBytes)
+                return;
+            using var input = FileIdentity.OpenOriginal(path, new FileIdentity().Read(file), file.Length,
+                file.LastWriteTimeUtc.Ticks, out _);
+            if (input == null)
+                return;
+            var data = new byte[file.Length];
+            await input.ReadExactlyAsync(data, context.RequestAborted);
+            body = NavigationReader.ReadClipIndex(data, video.Stream.Length).Encode();
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return;
+        }
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        context.Response.ContentType = "application/octet-stream";
+        context.Response.ContentLength = body.Length;
+        await context.Response.Body.WriteAsync(body, context.RequestAborted);
     }
 
     private static IResult Playlist(long variantId, HttpContext context, LibraryStore library)
@@ -81,6 +120,8 @@ internal static class VideoEndpoint
         // Заполняемые байты не имеют сильного валидатора HTTP.
         var tag = download == null ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data))) : null;
         var headers = context.Response.Headers;
+        if (video.ClipInfoPath != null)
+            headers["X-Cinplex-Index"] = "CPI1";
         if (version == null)
             headers.ContentLocation = $"/media/{variantId}/{protector.Protect(data)}";
 

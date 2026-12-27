@@ -29,6 +29,14 @@ internal class VideoDataSource(
 
     override fun getUri(): Uri? = currentUri
 
+    // В фабрику демультиплексора передаём только признак поддержки CPI
+    // при подтверждённом шаге 192. Заголовки соединения ей не нужны.
+    override fun getResponseHeaders(): Map<String, List<String>> = if (m2ts == true && stream?.hasClipIndex == true) {
+        mapOf(ClipIndex.HEADER to listOf(ClipIndex.VERSION))
+    } else {
+        emptyMap()
+    }
+
     override fun open(dataSpec: DataSpec): Long {
         if (dataSpec.uri.toString() != video.uri || dataSpec.httpMethod != DataSpec.HTTP_METHOD_GET) throw IOException()
         transferInitializing(dataSpec)

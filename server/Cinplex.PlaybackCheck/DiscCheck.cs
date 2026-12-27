@@ -21,8 +21,10 @@ internal static class DiscCheck
             "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-threads", "3",
             "-pix_fmt", "yuv420p", "-g", "8", "-bf", "0", "-c:a", "aac", "-b:a", "24k",
             "-metadata:s:a:0", "language=rus", "-metadata:s:a:1", "language=eng",
-            "-muxdelay", "0", "-output_ts_offset", "600", ts);
+            "-muxdelay", "0", "-output_ts_offset", "600", "-streamid", "0:4113", ts);
         // AAC для декодера эмулятора. Те же пакеты TS с 4-байтовым префиксом.
+        var keys = new List<(uint Time, uint Packet)>();
+        uint packets = 0;
         using (var input = File.OpenRead(ts))
         using (var output = File.Create(path))
         {
@@ -30,17 +32,25 @@ internal static class DiscCheck
             while (input.Position < input.Length)
             {
                 input.ReadExactly(packet, 4, 188);
+                // Первый пакет PES ключевого кадра. Заданы ровно один GOP в секунду и PID 0x1011.
+                if ((packet[5] & 0x5f) == 0x50 && packet[6] == 0x11 &&
+                    (packet[7] & 32) != 0 && packet[8] > 0 && (packet[9] & 64) != 0)
+                    keys.Add((start + (uint)keys.Count * tick, packets));
                 output.Write(packet);
+                packets++;
             }
         }
-        whole.ClipInfo("00002", start, start + 1802 * tick);
+        if (keys.Count != duration)
+            throw new InvalidDataException("Неверное число точек входа у тестового M2TS.");
+        var index = TestDisc.IndexedClip(start, start + 1802 * tick, packets, keys.ToArray());
+        File.WriteAllBytes(Path.Combine(whole.Info, "00002.clpi"), index);
         whole.Write("00000", ("00002", start, start + 1802 * tick));
         File.Copy(path, Path.Combine(folder.FullName, "Пакеты.m2ts"));
 
         var montage = new TestDisc(Path.Combine(folder.FullName, "Монтаж (2025)"));
         File.Copy(path, Path.Combine(montage.Streams, "00091.m2ts"));
         File.Copy(path, Path.Combine(montage.Streams, "00010.m2ts"));
-        montage.ClipInfo("00091", start, start + 1802 * tick);
+        File.WriteAllBytes(Path.Combine(montage.Info, "00091.clpi"), index);
         montage.ClipInfo("00010", start, start + 1802 * tick);
         montage.Write("00801", ("00091", start, start + 12 * tick),
             ("00010", start + 40 * tick, start + 60 * tick),

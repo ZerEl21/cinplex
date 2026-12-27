@@ -93,12 +93,42 @@ public sealed class VideoRangeTests
     }
 
     [TestMethod]
+    public async Task IndexRequiresCurrentClipAndBadCpiDoesNotBreakRange()
+    {
+        var disc = new TestDisc(Path.Combine(root, "Диск"));
+        var clip = disc.Stream("00001", 100 * 192);
+        File.WriteAllBytes(clip, Enumerable.Repeat((byte)0x47, 100 * 192).ToArray());
+        var info = Path.Combine(disc.Info, "00001.clpi");
+        var data = TestDisc.IndexedClip(0, 90 * 60 * 45000, 100, [(0, 3), (45000, 90)]);
+        File.WriteAllBytes(info, data);
+        disc.Write("00000", ("00001", 0, 90 * 60 * 45000));
+        var id = await Start();
+        var url = await Locate(id);
+        using var index = await Send(url + "/index");
+        Assert.AreEqual(HttpStatusCode.OK, index.StatusCode);
+        Assert.AreEqual("application/octet-stream", index.Content.Headers.ContentType?.MediaType);
+        var bytes = await index.Content.ReadAsByteArrayAsync();
+        Assert.AreEqual(40, bytes.Length);
+        Assert.IsTrue(bytes.AsSpan().StartsWith("CPI1"u8));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await Send(id + "/bad/index")).StatusCode);
+        File.WriteAllBytes(info, data[..226]);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await Send(url + "/index")).StatusCode);
+        using var range = await Send(url, "bytes=576-577");
+        Assert.AreEqual("CPI1", range.Headers.GetValues("X-Cinplex-Index").Single());
+        await CheckRange(range, 576, 100 * 192, [0x47, 0x47]);
+        File.WriteAllBytes(info, data);
+        File.SetLastWriteTimeUtc(clip, DateTime.UtcNow.AddSeconds(-30));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await Send(url + "/index")).StatusCode);
+    }
+
+    [TestMethod]
     public async Task GeneratedMkvHeadAndGetUseOriginalBytesWithoutCompressionOrPaths()
     {
         await new EmbeddedTests.Tools().Make(file, "Тест");
         var bytes = File.ReadAllBytes(file);
         var id = await Start();
         var url = await Locate(id);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await Send(url + "/index")).StatusCode);
         using var response = await Send(url);
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
         Assert.IsNull(response.Content.Headers.ContentRange);

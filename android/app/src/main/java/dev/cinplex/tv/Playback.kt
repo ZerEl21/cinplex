@@ -239,7 +239,11 @@ private fun Video.source(
     disc: DiscDvPlan?
 ): MediaSource {
     fun original(file: Video): MediaSource {
-        val extractors = if (file.transportStream) DiscStreams(disc) else DefaultExtractorsFactory()
+        val extractors = if (file.transportStream) {
+            DiscStreams(disc, home.journal) { paired -> home.clipIndex(file, paired) }
+        } else {
+            DefaultExtractorsFactory()
+        }
         val input = DataSource.Factory { VideoDataSource(home, file, speed, block) { metrics.trace } }
         return ProgressiveMediaSource.Factory(input, extractors)
             .setLoadErrorHandlingPolicy(VideoLoadPolicy())

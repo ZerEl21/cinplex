@@ -300,6 +300,20 @@ class ServerContractTest {
         val id = checkNotNull(film.variantId)
         assertEquals(id, clip.variantId)
         val file = api.prepare(api.details(clip))
+        fun checkIndex(video: Video) {
+            home.open(video, 0, 960).use { assertTrue(it.hasClipIndex) }
+            val index = checkNotNull(home.clipIndex(video, paired = false))
+            val point = checkNotNull(index.point(1_500_000, -600_000_000))
+            val adapter = M2ts(point.position, 188)
+            home.open(video, adapter.start, adapter.size).use {
+                val raw = it.input.readBytes()
+                assertEquals(192, raw.size)
+                assertTrue(point.matches(raw.copyOfRange(4, 192)))
+            }
+        }
+        checkIndex(file)
+        assertNull(home.clipIndex(file, paired = true))
+        assertNull(home.clipIndex(file.copy(uri = file.uri.substringBeforeLast('/') + "/wrong"), paired = false))
         val analysis = checkNotNull(file.analysis)
         assertEquals("M2TS", analysis.container)
         assertEquals("H.264", analysis.codec)
@@ -332,6 +346,8 @@ class ServerContractTest {
         assertEquals(listOf(0L, 40L, 20L), plan.parts.map { it.start45 / 45000 })
         assertEquals(listOf(12L, 20L, 1782L), plan.parts.map { it.duration45 / 45000 })
         assertEquals(plan.parts.first().uri, plan.parts.last().uri)
+        checkIndex(video.copy(uri = plan.parts.last().uri))
+        assertNull(home.clipIndex(video.copy(uri = plan.parts[1].uri), paired = false))
         for (part in plan.parts) {
             val bytes = home.open(video.copy(uri = part.uri), 0, 960).use { it.input.readBytes() }
             assertTrue(M2ts.matches(bytes))

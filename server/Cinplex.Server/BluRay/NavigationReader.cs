@@ -4,7 +4,7 @@ using System.Text;
 namespace Cinplex.Server.BluRay;
 
 // Все смещения в заголовке абсолютные. Длина блока не включает само поле длины.
-internal static class NavigationReader
+internal static partial class NavigationReader
 {
     internal static Playlist ReadPlaylist(string number, ReadOnlySpan<byte> data)
     {

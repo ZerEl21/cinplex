@@ -11,7 +11,7 @@ internal readonly record struct VideoVersion(long Source, long Generation, long 
     Download? Download = null, string? Montage = null);
 
 internal sealed record OpenedVideo(FileStream Stream, VideoVersion Version, string Extension,
-    CancellationToken SourceStopped) : IDisposable
+    CancellationToken SourceStopped, string? ClipInfoPath) : IDisposable
 {
     public void Dispose() => Stream.Dispose();
 }
@@ -82,7 +82,8 @@ public sealed partial class LibraryStore
                     current.Stamp == location.Stamp && current.RelativePath == location.RelativePath && current.Root == location.Root))
                     continue;
 
-                var result = new OpenedVideo(stream, version, Path.GetExtension(location.RelativePath), stopped);
+                var result = new OpenedVideo(stream, version, Path.GetExtension(location.RelativePath), stopped,
+                    ClipInfoPath(location.RelativePath, path));
                 stream = null;
                 return result;
             }
@@ -98,6 +99,21 @@ public sealed partial class LibraryStore
             }
         }
         return null;
+    }
+
+    private static string? ClipInfoPath(string relative, string path)
+    {
+        if (!relative.EndsWith(".m2ts", StringComparison.OrdinalIgnoreCase))
+            return null;
+        // STREAM должен входить в источник. Если добавлена сама папка STREAM,
+        // её соседей за границами выбранного корня открывать нельзя.
+        var clip = Path.GetFileNameWithoutExtension(relative);
+        var bdmv = Path.GetDirectoryName(Path.GetDirectoryName(path));
+        if (clip.Length != 5 || !clip.All(char.IsAsciiDigit) ||
+            !string.Equals(Path.GetFileName(Path.GetDirectoryName(relative)), "STREAM", StringComparison.OrdinalIgnoreCase) ||
+            bdmv == null || !Path.GetFileName(bdmv).Equals("BDMV", StringComparison.OrdinalIgnoreCase))
+            return null;
+        return Path.Combine(bdmv, "CLIPINF", clip + ".clpi");
     }
 
     private static Download? ReadDownload(FileStream stream)

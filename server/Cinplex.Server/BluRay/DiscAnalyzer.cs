@@ -7,7 +7,7 @@ namespace Cinplex.Server.BluRay;
 internal static class DiscAnalyzer
 {
     // Ограничиваем объём работы и размер снимка даже для испорченной структуры.
-    private const int MaxFileBytes = 4 * 1024 * 1024;
+    internal const int MaxFileBytes = 4 * 1024 * 1024;
     private const int MaxPlaylists = 4096;
     private const int MaxItems = 100_000;
 

@@ -2,6 +2,7 @@ package dev.cinplex.tv
 
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
+import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
@@ -155,13 +156,38 @@ internal class HomeTransport(private val credentials: Credentials, private val c
         }
     }
 
-    fun open(video: Video, start: Long, length: Long?): MediaStream {
+    private fun mediaPath(video: Video): String {
         val uri = URI(video.uri)
         val path = uri.rawPath
-        if (!path.matches(Regex("/media/[1-9][0-9]*/[A-Za-z0-9_-]+")) ||
-            origin.resolve(path) != uri || start < 0 ||
-            length != null && (length <= 0 || length - 1 > Long.MAX_VALUE - start)
-        ) {
+        if (!path.matches(Regex("/media/[1-9][0-9]*/[A-Za-z0-9_-]+")) || origin.resolve(path) != uri) {
+            throw IOException()
+        }
+        return path
+    }
+
+    fun clipIndex(video: Video, paired: Boolean): ClipIndex? = try {
+        request(mediaPath(video) + "/index", "GET") {
+            connectTimeout = 1500
+            readTimeout = 1500
+            expect(200)
+            val size = contentLengthLong
+            if (contentType != "application/octet-stream" || contentEncoding != null ||
+                size !in 24L..ClipIndex.MAX_BYTES.toLong()
+            ) {
+                throw IOException()
+            }
+            val bytes = ByteArray(size.toInt())
+            DataInputStream(inputStream).use { it.readFully(bytes) }
+            ClipIndex.decode(bytes, paired)
+        }
+    } catch (_: IOException) {
+        // Индекс необязателен. Доступ к оригиналу проверяется на каждом Range.
+        null
+    }
+
+    fun open(video: Video, start: Long, length: Long?): MediaStream {
+        val path = mediaPath(video)
+        if (start < 0 || length != null && (length <= 0 || length - 1 > Long.MAX_VALUE - start)) {
             throw IOException()
         }
 
@@ -240,6 +266,8 @@ internal class MediaStream(
     val length: Long,
     val id: Long
 ) : java.io.Closeable {
+    val hasClipIndex get() = connection.getHeaderField(ClipIndex.HEADER) == ClipIndex.VERSION
+
     override fun close() {
         try {
             input.close()

@@ -69,7 +69,7 @@ internal class PlayerControls(paused: Boolean = false) {
     fun timeout(playing: Boolean): Long? = when {
         !visible || !playing || row != null -> null
         resumed -> 2_000L
-        else -> 5_000L
+        else -> 3_000L
     }
 }
 

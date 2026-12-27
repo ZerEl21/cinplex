@@ -1,5 +1,6 @@
 package dev.cinplex.tv
 
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -8,6 +9,7 @@ import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.TimestampAdjuster
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DtsUtil
+import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ForwardingExtractorOutput
@@ -23,19 +25,32 @@ import androidx.media3.extractor.ts.TsPayloadReader
 // В таблице потоков Blu-ray код 0x86 обозначает DTS-HD MA.
 // Обычный TS-демультиплексор трактует его как сообщения SCTE-35.
 @OptIn(UnstableApi::class)
-internal class DiscStreams(private val plan: DiscDvPlan?) : ExtractorsFactory {
-    override fun createExtractors() = arrayOf<androidx.media3.extractor.Extractor>(
-        TsExtractor(
+internal class DiscStreams(
+    private val plan: DiscDvPlan?,
+    private val journal: ReportJournal? = null,
+    private val loadIndex: (Boolean) -> ClipIndex? = { null }
+) : ExtractorsFactory {
+    override fun createExtractors() = extractors(false)
+
+    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>) =
+        extractors(responseHeaders[ClipIndex.HEADER]?.singleOrNull() == ClipIndex.VERSION)
+
+    internal fun extractors(indexed: Boolean): Array<Extractor> {
+        val dv = plan?.takeUnless { it.bypass }?.let(::DiscDvTrack)
+        val clock = TimestampAdjuster(0)
+        val ts = TsExtractor(
             TsExtractor.MODE_SINGLE_PMT,
             0,
             DefaultSubtitleParserFactory(),
-            TimestampAdjuster(0),
-            DiscReaders(plan?.takeUnless { it.bypass }?.let(::DiscDvTrack)),
+            clock,
+            DiscReaders(dv),
             // На UHD между соседними PCR измерено до 1 223 880 байт TS.
             // Стандартное окно в 112 800 байт пропускает даже ближайшую метку.
             2 * 1024 * 1024
         )
-    )
+        val index = if (indexed) loadIndex(dv != null) else null
+        return arrayOf(if (index == null) ts else IndexedTs(ts, clock, index, journal))
+    }
 }
 
 @OptIn(UnstableApi::class)
