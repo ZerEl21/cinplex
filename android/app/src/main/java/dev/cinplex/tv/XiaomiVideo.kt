@@ -34,15 +34,16 @@ internal fun videoPlayerBuilder(
     audio: AudioSettings
 ): ExoPlayer.Builder {
     val xiaomi = isXiaomiBox()
-    val info = video.analysis
-    if (video.name.endsWith(".mkv", true) && (xiaomi || info?.dolbyVision == true || info?.hdr10Plus == true)) {
-        return ExoPlayer.Builder(context, MovieRenderers(context, xiaomi, video.analysis, hdr, audio))
+    val info = hdr.decoderAnalysis
+    val movie = video.name.endsWith(".mkv", true) && (xiaomi || info?.dolbyVision == true || info?.hdr10Plus == true)
+    if (movie || hdr.disc != null) {
+        return ExoPlayer.Builder(context, MovieRenderers(context, xiaomi, info, hdr, audio))
     }
     return ExoPlayer.Builder(context, AudioRenderers(context, audio, hdr.journal))
 }
 
 @Suppress("DEPRECATION")
-private fun Context.hdrTypes(): IntArray {
+internal fun Context.hdrTypes(): IntArray {
     val display = getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
         ?: return intArrayOf()
     if (Build.VERSION.SDK_INT >= 34) return display.mode.supportedHdrTypes
@@ -98,6 +99,7 @@ private class HdrRenderer(
     private val converter by lazy(LazyThreadSafetyMode.NONE) { layer?.let { Dv7Converter.create(it) } }
     private var target: Format? = null
     private var converting = false
+    private var removeDiscDv = false
 
     override fun handleMessage(messageType: Int, message: Any?) {
         super.handleMessage(messageType, message)
@@ -141,6 +143,10 @@ private class HdrRenderer(
             return candidates
         }
         if (requiresSecureDecoder || format.drmInitData != null) return result("protected", defaults)
+        if (hdr.disc?.bypass == true && format.sampleMimeType == MimeTypes.VIDEO_H265) {
+            options = HdrOptions(HdrMode.HDR10, null)
+            return result("discBase", defaults)
+        }
         val profile = when {
             plainHevc -> null
             format.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION -> return result("notDvTrack", defaults)
@@ -301,13 +307,14 @@ private class HdrRenderer(
     }
 
     override fun onQueueInputBuffer(buffer: DecoderInputBuffer) {
-        if (converting || hevcStream?.stripPlus == true) {
+        val removePlus = hevcStream?.stripPlus == true
+        if (converting || removeDiscDv || removePlus) {
             val data = buffer.data
             val ok = try {
                 when {
                     buffer.isEncrypted || data == null -> false
                     converting -> converter?.convert(data) == true
-                    else -> hdr10Filter.strip(data)
+                    else -> hdr10Filter.strip(data, removeDiscDv, removePlus)
                 }
             } catch (_: LinkageError) {
                 false
@@ -315,7 +322,11 @@ private class HdrRenderer(
                 false
             }
             if (!ok) {
-                val reason = if (converting) "Ошибка преобразования Dolby Vision 7" else "Ошибка фильтра HDR10+"
+                val reason = when {
+                    converting -> "Ошибка преобразования Dolby Vision 7"
+                    removeDiscDv -> "Ошибка выделения базового слоя Blu-ray"
+                    else -> "Ошибка фильтра HDR10+"
+                }
                 throw createRendererException(
                     IllegalStateException(reason),
                     codecInputFormat,
@@ -335,6 +346,8 @@ private class HdrRenderer(
         super.onCodecInitialized(name, configuration, initializedTimestampMs, initializationDurationMs)
         val id = applied
         converting = target != null && codecInfo?.mimeType == MimeTypes.VIDEO_DOLBY_VISION
+        removeDiscDv = hdr.disc != null && codecInfo?.mimeType == MimeTypes.VIDEO_H265 &&
+            configuration.format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
         val stream = when (codecInfo?.mimeType) {
             MimeTypes.VIDEO_DOLBY_VISION -> {
                 val path = when {

@@ -214,8 +214,7 @@ internal fun Analysis.sourceDolbyVision(): String? = dolbyVisionBadge()?.let {
     if (dvSeparate) "$it · 2 потока" else it
 }
 
-// Для раздельных потоков диска DV остаётся свойством исходника.
-// Текущий декодер получает только основное изображение HEVC.
+// Без подтверждённого режима рендерера подписываем только известную базу HEVC.
 internal fun Analysis.hdrBadge(selectedWidth: Int?, selectedHeight: Int?): String? = when {
     dolbyVision && !dvSeparate -> null
     dvSeparate && (selectedWidth != width || selectedHeight != height || width == null || height == null) -> null

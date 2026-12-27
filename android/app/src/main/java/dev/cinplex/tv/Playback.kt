@@ -71,7 +71,10 @@ import kotlinx.coroutines.withContext
 private class VideoLoadPolicy : DefaultLoadErrorHandlingPolicy() {
     // Сервер уже подождал записи фрагмента. Для сетевых ошибок оставляем повторы Media3.
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (loadErrorInfo.exception is VideoDataPending) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+        when (loadErrorInfo.exception) {
+            is VideoDataPending, is DiscDvException -> C.TIME_UNSET
+            else -> super.getRetryDelayMsFor(loadErrorInfo)
+        }
 }
 
 @OptIn(UnstableApi::class)
@@ -185,7 +188,7 @@ internal fun Playback(state: PlaybackState, home: HomeTransport?, close: () -> U
             } else {
                 val speed = ReadSpeed(SystemClock.elapsedRealtime())
                 metrics.speed = speed
-                setMediaSource(video.source(home, speed, metrics, requireNotNull(network).block), position)
+                setMediaSource(video.source(home, speed, metrics, requireNotNull(network).block, hdr.disc), position)
             }
             playWhenReady = state.takeAutoPlay()
             addListener(
@@ -228,9 +231,15 @@ internal fun Playback(state: PlaybackState, home: HomeTransport?, close: () -> U
 }
 
 @OptIn(UnstableApi::class)
-private fun Video.source(home: HomeTransport, speed: ReadSpeed, metrics: Measurements, block: ReadBlock): MediaSource {
+private fun Video.source(
+    home: HomeTransport,
+    speed: ReadSpeed,
+    metrics: Measurements,
+    block: ReadBlock,
+    disc: DiscDvPlan?
+): MediaSource {
     fun original(file: Video): MediaSource {
-        val extractors = if (file.transportStream) DiscStreams else DefaultExtractorsFactory()
+        val extractors = if (file.transportStream) DiscStreams(disc) else DefaultExtractorsFactory()
         val input = DataSource.Factory { VideoDataSource(home, file, speed, block) { metrics.trace } }
         return ProgressiveMediaSource.Factory(input, extractors)
             .setLoadErrorHandlingPolicy(VideoLoadPolicy())
@@ -642,7 +651,7 @@ private fun Diagnostics(
         DiagnosticLine("Исходник", source.ifEmpty { video.name.substringAfterLast('.', "—").uppercase(Locale.ROOT) })
         DiagnosticLine("Видео", label)
         val format = active.player.videoFormat
-        val decoderStream = hdr.displayed?.description ?: info?.takeIf { it.dvSeparate }
+        val decoderStream = hdr.displayed?.description ?: info?.takeIf { it.dvSeparate && hdr.disc == null }
             ?.hdrBadge(format?.width, format?.height)?.let { "HEVC · $it · без второй дорожки DV" }
         decoderStream?.let { DiagnosticLine("Поток декодера", it) }
         DiagnosticLine("Декодер", metrics.videoDecoder)

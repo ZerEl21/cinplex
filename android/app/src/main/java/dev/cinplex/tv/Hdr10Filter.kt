@@ -16,7 +16,7 @@ internal class Hdr10Filter {
         copy.array().copyOf(copy.limit())
     }
 
-    fun strip(data: ByteBuffer): Boolean {
+    fun strip(data: ByteBuffer, removeDiscDv: Boolean = false, removePlus: Boolean = true): Boolean {
         if (data.isReadOnly || data.position() != 0 || data.limit() < 5) return false
         scan.reset()
         var start = scan.next(data, 0)
@@ -26,18 +26,20 @@ internal class Hdr10Filter {
         while (start < data.limit()) {
             val header = start + if (data[start + 2].toInt() == 1) 3 else 4
             val payload = header + 2
-            if (payload >= data.limit() || data[header] < 0 || data[header + 1].toInt() and 7 == 0) return false
+            if (payload > data.limit() || data[header] < 0 || data[header + 1].toInt() and 7 == 0) return false
             val end = scan.next(data, payload)
-            if (end <= payload) return false
             val type = data[header].toInt() shr 1
-            val kept = if (type == 39 || type == 40) {
-                source.limit(end).position(payload)
-                filterSei(source)
-            } else {
-                UNCHANGED
+            if (end == payload && type !in 36..37) return false
+            val kept = when {
+                removeDiscDv && type in 62..63 -> 0
+                removePlus && (type == 39 || type == 40) -> {
+                    source.limit(end).position(payload)
+                    filterSei(source)
+                }
+                else -> UNCHANGED
             }
             if (kept == INVALID) return false
-            // Если в SEI был только HDR10+, пропускаем NAL целиком.
+            // Метаданные отдельного слоя или SEI только с HDR10+ пропускаем целиком.
             if (kept != 0) {
                 val until = if (kept == UNCHANGED) end else payload
                 if (write == start) {

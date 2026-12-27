@@ -23,29 +23,37 @@ import androidx.media3.extractor.ts.TsPayloadReader
 // В таблице потоков Blu-ray код 0x86 обозначает DTS-HD MA.
 // Обычный TS-демультиплексор трактует его как сообщения SCTE-35.
 @OptIn(UnstableApi::class)
-internal object DiscStreams : ExtractorsFactory, TsPayloadReader.Factory {
-    private val standard = DefaultTsPayloadReaderFactory(
-        DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
-            DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM
-    )
-
+internal class DiscStreams(private val plan: DiscDvPlan?) : ExtractorsFactory {
     override fun createExtractors() = arrayOf<androidx.media3.extractor.Extractor>(
         TsExtractor(
             TsExtractor.MODE_SINGLE_PMT,
             0,
             DefaultSubtitleParserFactory(),
             TimestampAdjuster(0),
-            this,
+            DiscReaders(plan?.takeUnless { it.bypass }?.let(::DiscDvTrack)),
             // На UHD между соседними PCR измерено до 1 223 880 байт TS.
             // Стандартное окно в 112 800 байт пропускает даже ближайшую метку.
             2 * 1024 * 1024
         )
+    )
+}
+
+@OptIn(UnstableApi::class)
+private class DiscReaders(private val dv: DiscDvTrack?) : TsPayloadReader.Factory {
+    private val standard = DefaultTsPayloadReaderFactory(
+        DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
+            DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM
     )
 
     override fun createInitialPayloadReaders() = standard.createInitialPayloadReaders()
 
     override fun createPayloadReader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? =
         when (streamType) {
+            TsExtractor.TS_STREAM_TYPE_H265 -> if (dv != null) {
+                PesReader(dv.Reader())
+            } else {
+                standard.createPayloadReader(streamType, esInfo)
+            }
             0x85, 0x86 -> standard.createPayloadReader(TsExtractor.TS_STREAM_TYPE_DTS_HD, esInfo)?.let(::DtsHd)
             0x90 -> PesReader(PgsReader(esInfo.language))
             0x80 -> null // LPCM у Blu-ray. Обычный TS может принять за видео MPEG-2.

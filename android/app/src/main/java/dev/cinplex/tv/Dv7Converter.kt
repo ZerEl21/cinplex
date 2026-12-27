@@ -105,10 +105,10 @@ internal class Dv7Converter(private val metadata: RpuConverter) {
         var rpu = -1
         while (start < size) {
             val payload = start + if (data[start + 2].toInt() == 1) 3 else 4
-            if (payload + 2 >= size || data[payload] < 0 || data[payload + 1].toInt() and 7 == 0) return false
+            if (payload + 2 > size || data[payload] < 0 || data[payload + 1].toInt() and 7 == 0) return false
             val end = scan.next(data, payload + 2)
-            if (end <= payload + 2) return false
             val type = data[payload].toInt() shr 1
+            if (end == payload + 2 && type !in 36..37) return false
             if (type <= 31) picture = true
             if (type == 62 || type == 63) {
                 if (type == 62) {

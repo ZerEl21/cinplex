@@ -3,6 +3,7 @@ package dev.cinplex.tv
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.annotation.OptIn
@@ -31,8 +32,16 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
     var options by mutableStateOf<HdrOptions?>(null)
         private set
     val dv7 = Dv7Settings.read(context)
+    val disc = video.discDvPlan()?.takeIf {
+        val types = context.hdrTypes()
+        Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in types && Display.HdrCapabilities.HDR_TYPE_HDR10 in types
+    }
+
+    // В карточке и «Исходнике» остаётся исходный анализ. Для рендерера
+    // подтверждённая пара имеет тот же формат, что одна дорожка P7 в MKV.
+    val decoderAnalysis = video.analysis?.let { if (disc != null) it.copy(dvSeparate = false) else it }
     private val sourceDv = video.analysis?.dolbyVision == true
-    private val layer = video.analysis?.confirmedDv7
+    private val layer = decoderAnalysis?.confirmedDv7
     private var stream by mutableStateOf<HdrStream?>(null)
     val displayed get() = stream.takeIf { frame && !unconfirmed }
     var notice by mutableStateOf("")
@@ -123,6 +132,7 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
     }
 
     private fun fallbackNotice(base: HdrMode): String = when {
+        disc?.bypass == true -> "Dolby Vision с диска недоступен. Используется ${base.title}"
         layer == null -> "Dolby Vision недоступен. Используется ${base.title}"
         dv7.convert(layer) -> "Не удалось воспроизвести Dolby Vision 8.1. Используется ${base.title}"
         else -> "Dolby Vision 7 $layer недоступен. Используется ${base.title}. Попробуйте преобразование $layer в 8.1."
@@ -210,6 +220,27 @@ internal class HdrPlayback(context: Context, home: HomeTransport?, video: Video)
             MimeTypes.isVideo(error.rendererFormat?.sampleMimeType)
         val choices = options
         val attempt = change
+        // Ошибка разбора может прийти до создания кодека и до первого кадра.
+        // Новый период открывается с тем же URL, но без обработчика двух слоёв.
+        val discError = error?.cause as? DiscDvException
+        if ((discError != null || videoError) && disc?.fallback() == true) {
+            val reason = discError?.message ?: error?.errorCodeName
+            journal?.dv("Fallback", "code" to reason, "mode" to HdrMode.HDR10.name)
+            switch(
+                HdrChange(
+                    HdrMode.HDR10,
+                    selected,
+                    attempt?.position ?: confirmedPosition ?: player.currentPosition,
+                    SystemClock.elapsedRealtime(),
+                    resetOutput = isXiaomiBox(),
+                    rollback = true,
+                    forceBase = true
+                ),
+                player,
+                metrics
+            )
+            return
+        }
         if (attempt == null && !videoError) return
         val now = SystemClock.elapsedRealtime()
         // Возвращаемся к базе один раз без перезаписи предпочтения.
