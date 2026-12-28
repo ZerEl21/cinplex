@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Cinplex.Server.Metadata;
 using Cinplex.Server.Probe;
 using Cinplex.Server.Sources;
 using Microsoft.Data.Sqlite;
@@ -51,11 +52,12 @@ public sealed class ScanQueue : BackgroundService
         }
     }
 
-    private sealed class Job(SourceWatch watch, ScanChanges changes)
+    private sealed class Job(SourceWatch watch, ScanChanges changes, DateTime? refresh)
     {
         public SourceWatch Watch { get; } = watch;
         public MediaFolder Folder => Watch.Folder;
         public ScanChanges Changes { get; } = changes;
+        public DateTime? Refresh { get; } = refresh;
         public CancellationTokenSource Cancellation { get; } = new();
         public volatile ScanStatus Status = new(ScanState.Pending);
     }
@@ -64,6 +66,7 @@ public sealed class ScanQueue : BackgroundService
     private readonly Channel<(VideoAnalyzer Analyzer, long Id)> videos =
         Channel.CreateUnbounded<(VideoAnalyzer, long)>(new() { SingleReader = true });
     private readonly Dictionary<long, Job> scheduled = [];
+    private readonly Dictionary<long, DateTime> refreshes = [];
     private readonly Dictionary<long, ScanStatus> finished = [];
     private readonly Dictionary<long, VideoAnalyzer> analyzers = [];
     private readonly Lock gate = new();
@@ -92,12 +95,13 @@ public sealed class ScanQueue : BackgroundService
             active.GetValueOrDefault(folder.Id) ?? results.GetValueOrDefault(folder.Id))).ToList();
     }
 
-    public void Schedule(long? id = null, string? discPath = null)
+    public void Schedule(long? id = null, string? discPath = null, bool refreshUnmatched = false)
     {
         lock (gate)
         {
             if (stopped)
                 return;
+            var started = DateTime.UtcNow;
             foreach (var folder in folders.List())
             {
                 if (!folder.Enabled || (id.HasValue && folder.Id != id))
@@ -105,6 +109,8 @@ public sealed class ScanQueue : BackgroundService
 
                 if (!watches.TryGetValue(folder.Id, out var watch))
                     watches.Add(folder.Id, watch = new SourceWatch(folder, timing));
+                if (refreshUnmatched)
+                    refreshes[folder.Id] = started;
                 if (!string.IsNullOrEmpty(discPath) && id != null)
                     watch.Changed(Path.Combine(discPath, "BDMV"), DateTime.MinValue);
                 else
@@ -123,7 +129,7 @@ public sealed class ScanQueue : BackgroundService
         if (!changes.Full && changes.Paths.Length == 0)
             return;
         finished.Remove(id);
-        var job = new Job(watch, changes);
+        var job = new Job(watch, changes, changes.Full && refreshes.Remove(id, out var started) ? started : null);
         scheduled.Add(id, job);
         queue.Writer.TryWrite(job);
         Changed();
@@ -135,6 +141,7 @@ public sealed class ScanQueue : BackgroundService
         lock (gate)
         {
             watches.Remove(id, out watch);
+            refreshes.Remove(id);
             finished.Remove(id);
             if (scheduled.Remove(id, out var job))
                 job.Cancellation.Cancel();
@@ -190,7 +197,10 @@ public sealed class ScanQueue : BackgroundService
             {
                 lastControl = now;
                 foreach (var watch in snapshot)
+                {
+                    refreshes[watch.Folder.Id] = now;
                     watch.RequestFull(now);
+                }
             }
         }
         foreach (var watch in snapshot)
@@ -260,6 +270,8 @@ public sealed class ScanQueue : BackgroundService
                         job.Status = progress;
                     Changed();
                 }, linked.Token, changes, path => job.Watch.RetryScan(path, DateTime.UtcNow));
+                if (job.Refresh is { } started && status.State == ScanState.Ready)
+                    new MetadataStore(folders, "").RetryUnmatched(job.Folder.Id, started);
                 if (status.State is ScanState.Ready or ScanState.Partial && (status.Videos > 0 || status.Discs > 0))
                 {
                     var analyzer = AnalyzerFor(job, linked.Token);

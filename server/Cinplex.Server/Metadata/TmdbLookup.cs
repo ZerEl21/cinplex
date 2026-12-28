@@ -8,6 +8,8 @@ namespace Cinplex.Server.Metadata;
 internal static class TmdbLookup
 {
     internal const string Source = "tmdb";
+    internal static string DetailsPath(string id) =>
+        $"3/movie/{id}?language=ru-RU&append_to_response=external_ids,alternative_titles,translations";
     internal static bool IsId(string? value) => value != null && Regex.IsMatch(value, @"\A[1-9][0-9]{0,11}\z");
     internal static bool IsImdb(string value) => Regex.IsMatch(value, @"\Att[0-9]{7,12}\z");
 
@@ -124,7 +126,7 @@ internal static class TmdbLookup
         {
             if (!IsId(number))
                 throw new JsonException();
-            var response = await get($"3/movie/{number}?language=ru-RU&append_to_response=external_ids,alternative_titles,translations");
+            var response = await get(DetailsPath(number!));
             if (response.Unchanged != null)
                 return response.Unchanged;
             var data = response.Data;

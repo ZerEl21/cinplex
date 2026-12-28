@@ -171,7 +171,8 @@ public sealed partial class LibraryStore
                         OR (namesake_ms IS NOT NULL AND namesake_ms IS NOT $duration)
                         OR ($duration > 0 AND EXISTS (SELECT 1 FROM metadata_jobs j
                             WHERE j.title_id = c.title_id AND j.status = 'NoMatch'
-                              AND j.match_issue = 'MultipleCandidates' AND j.duration_ms IS NOT $duration))))
+                              AND (j.llm_outcome = 'Waiting'
+                                OR (j.match_issue = 'MultipleCandidates' AND j.duration_ms IS NOT $duration))))))
                 """;
             command.Parameters.AddWithValue("$duration", (object?)duration ?? DBNull.Value);
             command.ExecuteNonQuery();

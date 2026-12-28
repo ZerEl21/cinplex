@@ -2,6 +2,7 @@
 @model ConnectionInfo
 @{
     var tmdb = Model.Name == TmdbLookup.Source;
+    var llm = Model.Name == LlmConnection.Source;
     var pk = Model.Name == MovieLookup.PK;
     var link = tmdb ? "https://www.themoviedb.org/settings/api" :
         pk ? "https://t.me/poiskkinodev_bot" : "https://kinopoiskapiunofficial.tech/";
@@ -11,11 +12,14 @@
     <input type="hidden" name="provider" value="@Model.Name">
     <div class="heading">
         <label for="key-@Model.Name">@(tmdb ? "API Read Access Token" : "API-ключ")</label>
-        <a class="accent" href="@link" target="_blank" rel="noopener noreferrer">Получить @secret ↗</a>
+        @if (!llm)
+        {
+            <a class="accent" href="@link" target="_blank" rel="noopener noreferrer">Получить @secret ↗</a>
+        }
     </div>
     <div class="path">
         <input type="text" class="provider-key" id="key-@Model.Name" name="key" required="@(!Model.Saved && !tmdb)"
-               maxlength="@(tmdb ? 4096 : 512)" data-saved="@(Model.Saved ? "true" : "false")"
+               maxlength="@(tmdb || llm ? 4096 : 512)" data-saved="@(Model.Saved ? "true" : "false")"
                placeholder="@(Model.Saved ? "••••••••••••" : tmdb ? "Вставьте токен без Bearer" : "Вставьте ключ")"
                autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
         <button type="button" class="show-key" aria-controls="key-@Model.Name" aria-pressed="false"
@@ -27,11 +31,15 @@
     {
         <partial name="_Tmdb" />
     }
+    @if (llm)
+    {
+        <partial name="_LlmFields" />
+    }
     <div class="actions">
         <button class="primary" name="action" value="save">Сохранить</button>
         @if (Model.Saved || tmdb)
         {
-            <button name="action" value="check">@(Model.Saved ? "Проверить подключение" : "Проверить изображения")</button>
+            <button name="action" value="check">@(llm ? "Проверить · 1 запрос" : Model.Saved ? "Проверить подключение" : "Проверить изображения")</button>
         }
     </div>
 </form>
@@ -41,7 +49,8 @@
         <input type="hidden" name="provider" value="@Model.Name">
         @if (Model.Saved)
         {
-            <button name="action" value="@(Model.Enabled ? "disable" : "enable")">@(Model.Enabled ? "Отключить" : "Включить")</button>
+            <button name="action" value="@(Model.Enabled ? "disable" : "enable")"
+                    data-confirm="@(llm && !Model.Enabled ? "Включить распознавание, включая ранее добавленные видео? Сервис получит имена файлов без путей и сведения о произведении. Запросы к модели и поиск в интернете могут оплачиваться отдельно." : null)">@(Model.Enabled ? "Отключить" : "Включить")</button>
         }
         <button class="danger" hidden name="action" value="remove" data-confirm="@(tmdb
             ? "Удалить токен, адрес API, сведения и изображения TMDB? Видео и прогресс просмотра сохранятся. Другие подключённые сервисы попробуют заполнить карточки заново."

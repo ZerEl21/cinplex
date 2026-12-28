@@ -1,0 +1,74 @@
+@using Cinplex.Server.Metadata
+@model ProvidersModel
+@{
+    var llm = Model.Llm;
+    var tmdb = Model.Services.Single(s => s.Name == TmdbLookup.Source);
+    var updated = Context.Request.Query["updated"] == LlmConnection.Source;
+    var failed = Model.ErrorFor == LlmConnection.Source;
+    var checking = Model.Checks.TryGetValue(LlmConnection.Source, out var check);
+    var problem = checking ? check : llm.Problem;
+    var limited = llm.Requests >= llm.Limit;
+    var status = !llm.Enabled ? "Отключено" : !tmdb.Enabled ? "Нужен TMDB" :
+        tmdb.Problem != null ? "Ожидает TMDB" : limited ? "Лимит исчерпан" :
+        llm.Problem != null ? "Приостановлено" : "Включено";
+    var service = new ConnectionInfo(LlmConnection.Source, llm.Saved, llm.Enabled, llm.Limit,
+        llm.Limit - llm.Requests, llm.Reset, llm.Problem, llm.Resume);
+}
+<details class="provider" id="provider-llm" open="@(updated || failed || checking)">
+    <summary>
+        <strong>Языковая модель</strong>
+        <span class="state @(!llm.Enabled ? "" : status == "Включено" ? "ready" : "missing")">@status</span>
+        <svg aria-hidden="true"><use href="#next"/></svg>
+        <span class="provider-note">Распознавание спорных фильмов и сериалов через TMDB</span>
+    </summary>
+    <div class="provider-body">
+        <p class="llm-notice">Модель ищет в TMDB и выбирает фильм или сериал целиком, когда обычный поиск не справился.
+            Уже найденные произведения пропускаются.</p>
+        <p class="llm-notice">Сервис получит имена файлов без путей, названия из папок и контейнеров, год, длительность,
+            издание, сведения о сериях и варианты TMDB. Запросы могут быть платными.
+            Проверка подключения использует вымышленный пример без поиска.</p>
+        @if (llm.Saved)
+        {
+            <p class="quota">Запросов за 24 часа · @llm.Requests из @llm.Limit
+                @if (llm.Requests > 0)
+                {
+                    <span> · Сброс @llm.Reset.ToLocalTime().ToString("dd.MM в HH:mm")</span>
+                }
+            </p>
+        }
+        <partial name="_ProviderKey" model="service"/>
+        <div class="feedback" role="status">
+            @if (failed)
+            {
+                <p class="missing" role="alert">@Model.Error</p>
+            }
+            else if (problem != null)
+            {
+                <p class="missing">@(problem switch {
+                    Problem.InvalidRequest => "Проверьте адрес, формат API, имя модели и поддержку выбранных инструментов.",
+                    Problem.InvalidResponse => "Ответ не соответствует формату распознавания. Проверьте модель и формат API.",
+                    Problem.Daily => "Лимит запросов за 24 часа исчерпан.",
+                    _ => ProvidersModel.Message(problem.Value)
+                })
+                @if (llm.Resume is { } resume)
+                {
+                    <span>Следующая попытка @resume.ToLocalTime().ToString("dd.MM в HH:mm").</span>
+                }
+                else if (llm.Enabled && !limited)
+                {
+                    <span>Для продолжения проверьте подключение.</span>
+                }
+                </p>
+            }
+            else if (checking)
+            {
+                <p class="ready">Проверка пройдена. Модель вернула ожидаемый ответ.</p>
+            }
+            else if (updated)
+            {
+                <p class="ready">@(llm.Enabled ? "Распознавание включено." : llm.Saved ?
+                    "Настройки сохранены. Распознавание выключено." : "Ключ и настройки удалены.")</p>
+            }
+        </div>
+    </div>
+</details>

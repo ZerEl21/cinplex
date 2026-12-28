@@ -95,7 +95,7 @@ internal sealed partial class MetadataStore
     private static Dictionary<string, long> ArtworkSettings(SqliteCommand command)
     {
         Prepare(command, """
-            SELECT provider, revision FROM metadata_connections WHERE enabled OR provider = 'tmdb-images'
+            SELECT provider, revision FROM metadata_connections WHERE (enabled AND provider <> 'llm') OR provider = 'tmdb-images'
             """);
         using var rows = command.ExecuteReader();
         var result = new Dictionary<string, long>();

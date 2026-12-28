@@ -1,0 +1,44 @@
+@using Cinplex.Server.Metadata
+@inject MovieConnections Connections
+@{
+    var settings = Connections.Llm.Info;
+}
+<div class="heading"><label for="llm-protocol">Формат API</label></div>
+<div class="path">
+    <select name="protocol" id="llm-protocol">
+        <option value="responses" selected="@(settings.Protocol == "responses")">OpenAI Responses</option>
+        <option value="chat" selected="@(settings.Protocol == "chat")">Совместимый с OpenAI Chat Completions</option>
+    </select>
+</div>
+<div class="heading" data-llm-web><label for="llm-web">Поиск в интернете</label></div>
+<div class="path" data-llm-web>
+    <select name="web" id="llm-web">
+        <option value="true" selected="@settings.Web">Разрешить при необходимости</option>
+        <option value="false" selected="@(!settings.Web)">Только TMDB</option>
+    </select>
+</div>
+<p class="llm-notice" data-llm-web>В Responses модель может искать сведения о переводах и версиях фильма в интернете.
+    Поисковые запросы увидит поставщик поиска. Возможна отдельная плата.</p>
+<p class="llm-notice" data-llm-chat>В Chat Completions доступен поиск в TMDB. Нужна поддержка вызова функций.
+    Для поиска в интернете выберите Responses.</p>
+<div class="heading">
+    <label for="llm-address">Базовый адрес API</label>
+    <button type="button" class="reset-address" data-default="@LlmConnection.DefaultAddress" aria-controls="llm-address" hidden>Вернуть стандартный</button>
+</div>
+<div class="path">
+    <input type="url" required name="address" id="llm-address" maxlength="2048" value="@settings.Address"
+           placeholder="@LlmConnection.DefaultAddress" autocomplete="off" spellcheck="false">
+</div>
+<p class="llm-notice">Укажите HTTPS-адрес с версией API. Cinplex добавит /responses или /chat/completions.
+    Владелец адреса получит ключ. При смене адреса введите ключ заново.</p>
+<div class="heading"><label for="llm-model">Модель</label></div>
+<div class="path">
+    <input type="text" required name="model" id="llm-model" maxlength="128" value="@settings.Model"
+           autocomplete="off" spellcheck="false">
+</div>
+<div class="heading"><label for="llm-limit">Лимит запросов за 24 часа</label></div>
+<div class="path">
+    <input type="number" required name="limit" id="llm-limit" min="1" max="1000" value="@settings.Limit">
+</div>
+<p class="llm-notice">Один разбор занимает до четырёх запросов к модели. В лимит входят и проверки подключения.
+    После сохранения включите распознавание отдельно.</p>

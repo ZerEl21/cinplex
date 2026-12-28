@@ -12,6 +12,7 @@ internal sealed class MovieConnections : IDisposable
     internal TmdbImages Images { get; }
     internal MovieProvider[] Providers { get; }
     internal TranslationLookup Translations { get; }
+    internal LlmConnection Llm { get; }
 
     internal MovieConnections(FolderStore folders, Func<string, HttpMessageHandler>? handler = null,
         TimeProvider? clock = null, TimeSpan? interval = null)
@@ -25,6 +26,7 @@ internal sealed class MovieConnections : IDisposable
         Providers = [Tmdb, Primary, Backup];
         Translations = new(folders, handler?.Invoke(TranslationLookup.Source), clock ?? TimeProvider.System,
             () => Providers.Any(p => p.Revision.HasValue));
+        Llm = new(folders, handler?.Invoke(LlmConnection.Source), clock ?? TimeProvider.System);
     }
 
     internal MovieProvider? Find(string? name) => name switch
@@ -235,6 +237,7 @@ internal sealed class MovieConnections : IDisposable
             client.Dispose();
         Images.Dispose();
         Translations.Dispose();
+        Llm.Dispose();
     }
 }
 

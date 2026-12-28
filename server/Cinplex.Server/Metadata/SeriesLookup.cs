@@ -10,6 +10,9 @@ internal sealed record NeedsSeriesConfirmation(MatchedSeries Candidate) : Metada
 
 internal static class SeriesLookup
 {
+    internal static string DetailsPath(string id) =>
+        $"3/tv/{id}?language=ru-RU&append_to_response=external_ids,alternative_titles,translations,episode_groups";
+
     private sealed record Show(Candidate Fields, bool? Series, string? Tvdb = null)
     {
         internal string Id => Fields.Id.ToString(CultureInfo.InvariantCulture);
@@ -160,7 +163,7 @@ internal static class SeriesLookup
         {
             if (!TmdbLookup.IsId(id))
                 return new NoMatch(Rejection.Conflict, Issue: MatchIssue.ExternalId);
-            var path = tm ? $"3/tv/{id}?language=ru-RU&append_to_response=external_ids,alternative_titles,translations,episode_groups"
+            var path = tm ? DetailsPath(id)
                 : (pk ? "movie/" : "films/") + id;
             var response = await get(path);
             var data = response.Data;
@@ -182,7 +185,7 @@ internal static class SeriesLookup
             if (!show.Has(title.Name) || title.Alternate != null && !show.Has(title.Alternate))
                 return new NoMatch(Rejection.Conflict, Issue: MatchIssue.Name);
 
-            var basis = title.Year.HasValue ? "Year" : title.Hints.Length > 0 ? "Id" :
+            var basis = request.RefreshLlmMatch ? "Llm" : title.Year.HasValue ? "Year" : title.Hints.Length > 0 ? "Id" :
                 title.Alternate != null && Key(title.Alternate) != Key(title.Name) ? "Names" :
                 series.Info?.Basis ?? "Confirm";
             var seasons = new List<SeasonSnapshot>();

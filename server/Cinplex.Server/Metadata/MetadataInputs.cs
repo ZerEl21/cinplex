@@ -277,7 +277,19 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
                 """, ("$id", id));
             var manual = command.ExecuteNonQuery() != 0;
             if (manual)
-                Execute(command, "DELETE FROM metadata_jobs WHERE title_id = $id AND kind = 'Title'", ("$id", id));
+            {
+                // У принятого моделью фильма исходное имя может вообще не давать
+                // результатов. Пока жива связь, обновляем её по выбранному ID.
+                Execute(command, """
+                    DELETE FROM metadata_jobs WHERE title_id = $id AND kind = 'Title'
+                      AND NOT (provider = 'tmdb' AND llm_outcome IS 'Matched' AND EXISTS (
+                        SELECT 1 FROM metadata_links WHERE title_id = $id AND provider = 'tmdb'));
+                    UPDATE metadata_jobs SET status = 'Pending', run_id = NULL, priority = 0, failures = 0,
+                        next_attempt_utc = 0, reason = NULL, match_issue = NULL, manual = 1
+                    WHERE title_id = $id AND kind = 'Title' AND llm_outcome = 'Matched'
+                      AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'tmdb' AND enabled)
+                    """, ("$id", id));
+            }
             var input = ReadInput(command, id);
             Prepare(command, """
                 SELECT fingerprint IS NOT $hash OR rules_version IS NOT $rules
@@ -311,8 +323,10 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
             if (input.Query is { Kind: "Movie", Year: not null, DurationMs: > 0 })
             {
                 Execute(command, """
+                    UPDATE metadata_jobs SET llm_outcome = NULL
+                    WHERE title_id = $id AND llm_outcome = 'Waiting';
                     UPDATE metadata_jobs SET status = 'Pending', reason = NULL, match_issue = NULL,
-                        candidates = NULL, next_attempt_utc = 0
+                        candidates = NULL, next_attempt_utc = 0, llm_outcome = NULL
                     WHERE title_id = $id AND kind = 'Title' AND status = 'NoMatch'
                       AND match_issue = 'MultipleCandidates' AND duration_ms IS NOT $duration
                       AND NOT EXISTS (SELECT 1 FROM metadata_links WHERE title_id = $id)
@@ -326,6 +340,9 @@ internal sealed partial class MetadataStore(FolderStore folders, string provider
                 var episodeHash = Convert.ToHexString(SHA256.HashData(
                     JsonSerializer.SerializeToUtf8Bytes(files.Select(f => f.File))));
                 Execute(command, """
+                    UPDATE metadata_jobs SET llm_outcome = NULL
+                    WHERE title_id = $id AND kind = 'Title' AND status = 'NoMatch' AND llm_outcome IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM metadata_inputs WHERE title_id = $id AND episode_fingerprint IS NOT $episodes);
                     UPDATE metadata_jobs SET status = 'Pending', reason = NULL, match_issue = NULL, next_attempt_utc = 0
                     WHERE title_id = $id AND status = 'NoMatch' AND match_issue IN ('Confirmation','Season','Order')
                       AND EXISTS (SELECT 1 FROM metadata_inputs WHERE title_id = $id AND episode_fingerprint IS NOT $episodes);

@@ -479,7 +479,7 @@ public sealed partial class TmdbTests
             Assert.Contains(TmdbRoutes.Api, html);
             Assert.Contains(TmdbRoutes.Images, html);
             Assert.DoesNotContain("Адрес сохранён", WebUtility.HtmlDecode(html));
-            Assert.AreEqual(2, Regex.Matches(html, "type=\"url\"").Count);
+            Assert.AreEqual(2, Regex.Matches(html, """<input type="url"[^>]+id="tmdb-(?:address|images)"[^>]*>""").Count);
             Assert.DoesNotContain("saveApi", html);
             Assert.DoesNotContain("type=\"checkbox\"", html);
             Assert.IsTrue((await client.GetStringAsync("/tmdb.svg")).StartsWith("<svg"));
@@ -590,7 +590,7 @@ public sealed partial class TmdbTests
                 Assert.IsNull(await provider.CheckAsync(provider.Name == Tm ? Key : Key + provider.Name, default));
             var html = WebUtility.HtmlDecode(await client.GetStringAsync("/settings/metadata?provider=tmdb&action=show"));
             Assert.DoesNotContain(Key, html);
-            Assert.AreEqual(3, Regex.Matches(html, "class=\"show-key\"").Count);
+            Assert.AreEqual(4, Regex.Matches(html, "class=\"show-key\"").Count);
             Assert.AreEqual(3, Regex.Matches(html, "placeholder=\"••••••••••••\"").Count);
             Assert.DoesNotContain("saved-key", html);
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;

@@ -11,6 +11,7 @@ public sealed class RefreshModel(FolderStore folders, ScanQueue scans) : PageMod
     internal RefreshProgress Progress { get; private set; } = null!;
     internal LibrarySource[] Sources { get; private set; } = [];
     internal bool NothingToRefresh { get; private set; }
+    internal bool UsesLlm => HttpContext.RequestServices.GetRequiredService<MovieConnections>().Llm.Revision.HasValue;
 
     public void OnGet()
     {
@@ -20,7 +21,7 @@ public sealed class RefreshModel(FolderStore folders, ScanQueue scans) : PageMod
 
     public IActionResult OnPostScan()
     {
-        scans.Schedule();
+        scans.Schedule(refreshUnmatched: true);
         return RedirectToPage();
     }
 

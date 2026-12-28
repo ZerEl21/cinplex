@@ -27,20 +27,27 @@ internal static class TmdbRoutes
     // нормализации Uri, которая иначе может изменить границу доверенного пути.
     internal static Uri? Parse(string value, bool images)
     {
+        var uri = HttpsRoot(value);
+        if (uri == null || uri.IdnHost.Equals(images ? "api.themoviedb.org" : "image.tmdb.org", StringComparison.OrdinalIgnoreCase) ||
+            uri.AbsolutePath.TrimEnd('/').EndsWith(images ? "/t/p" : "/3", StringComparison.OrdinalIgnoreCase))
+            return null;
+        return uri;
+    }
+
+    internal static Uri? HttpsRoot(string value)
+    {
         if (value.Length is 0 or > 2048 || value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
             value.IndexOfAny(['\\', '?', '#', '@']) >= 0 ||
             !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
             !uri.IsWellFormedOriginalString() || uri.IsLoopback || uri.HostNameType != UriHostNameType.Dns ||
-            !uri.IdnHost.Contains('.') || uri.IdnHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
-            uri.IdnHost.Equals(images ? "api.themoviedb.org" : "image.tmdb.org", StringComparison.OrdinalIgnoreCase))
+            !uri.IdnHost.Contains('.') || uri.IdnHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
             return null;
         var start = value.IndexOf('/', "https://".Length);
         if (start >= 0)
         {
             var path = value[start..];
             if (path.Contains("//") || path.Split('/').Select(Uri.UnescapeDataString).Any(s =>
-                s is "." or ".." || s.IndexOfAny(['/', '\\', '%', '?', '#']) >= 0 || s.Any(char.IsControl)) ||
-                path.TrimEnd('/').EndsWith(images ? "/t/p" : "/3", StringComparison.OrdinalIgnoreCase))
+                s is "." or ".." || s.IndexOfAny(['/', '\\', '%', '?', '#']) >= 0 || s.Any(char.IsControl)))
                 return null;
         }
         return new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");

@@ -148,7 +148,7 @@ internal static class YearlessLookup
             if (!TmdbLookup.IsId(number))
                 throw new JsonException();
             var response = await get(tm
-                ? $"3/movie/{number}?language=ru-RU&append_to_response=external_ids,alternative_titles,translations"
+                ? TmdbLookup.DetailsPath(number)
                 : (pk ? "movie/" : "films/") + number);
             if (response.Unchanged != null)
                 return response.Unchanged;

@@ -8,6 +8,7 @@ public sealed class ProvidersModel : PageModel
 {
     private MovieConnections Connections => HttpContext.RequestServices.GetRequiredService<MovieConnections>();
     internal Metadata.ConnectionInfo[] Services => Connections.Providers.Select(p => p.Info).ToArray();
+    internal LlmInfo Llm => Connections.Llm.Info;
     internal bool UseTranslations => Connections.Translations.Enabled;
     internal string? ErrorFor { get; private set; }
     internal string? Error { get; private set; }
@@ -33,9 +34,36 @@ public sealed class ProvidersModel : PageModel
     };
 
     public async Task<IActionResult> OnPostAsync([FromForm] string provider, [FromForm] string action,
-        [FromForm] string? key, [FromForm] string? address, [FromForm] string? images, CancellationToken token)
+        [FromForm] string? key, [FromForm] string? address, [FromForm] string? images,
+        [FromForm] string? protocol, [FromForm] string? model, [FromForm] int limit, [FromForm] bool web, CancellationToken token)
     {
         ModelState.Clear();
+        if (provider == LlmConnection.Source)
+        {
+            var llm = Connections.Llm;
+            if (action == "show")
+                return llm.ReadKeyForPanel() is { } saved ? Content(saved, "text/plain; charset=utf-8") : NotFound();
+            if (action == "check")
+            {
+                if (!llm.Info.Saved)
+                    return BadRequest();
+                Checks[provider] = await llm.CheckAsync(token);
+                return Page();
+            }
+            if (action == "save")
+            {
+                Error = llm.SaveSettings(key?.Trim(), address?.Trim(), model?.Trim(), protocol, limit, web);
+                if (Error != null)
+                {
+                    ErrorFor = provider;
+                    return Page();
+                }
+            }
+            else if (action is not ("disable" or "enable" or "remove") ||
+                !llm.Toggle(action == "enable", action == "remove"))
+                return BadRequest();
+            return RedirectToPage(new { updated = provider });
+        }
         if (provider == TranslationLookup.Source && action is "enable" or "disable")
         {
             Connections.Translations.SetEnabled(action == "enable");

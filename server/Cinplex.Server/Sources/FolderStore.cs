@@ -208,6 +208,7 @@ public sealed class FolderStore
         AddColumn("metadata_jobs", "translation", "TEXT");
         AddColumn("metadata_jobs", "manual", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("metadata_jobs", "duration_ms", "INTEGER");
+        AddColumn("metadata_jobs", "llm_outcome", "TEXT");
         AddColumn("artwork_jobs", "manual_utc", "INTEGER");
         AddColumn("artwork_jobs", "selection_version", "INTEGER NOT NULL DEFAULT 1");
         AddColumn("artwork_files", "tmdb_image", "INTEGER");

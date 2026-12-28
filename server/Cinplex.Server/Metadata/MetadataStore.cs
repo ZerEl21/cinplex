@@ -36,13 +36,14 @@ internal sealed partial class MetadataStore
             """, ("$provider", provider), ("$run", run));
     }
 
-    private const string Due = """
+    private const string ActiveTitle = """
         FROM metadata_jobs j JOIN metadata_inputs i ON i.title_id = j.title_id
         WHERE j.provider = $provider AND j.kind = 'Title' AND j.season = -1
-          AND j.next_attempt_utc <= $now AND i.active AND i.dirty = 0 AND i.rules_version = $rules
+          AND i.active AND i.dirty = 0 AND i.rules_version = $rules
           AND NOT EXISTS (SELECT 1 FROM metadata_refresh r WHERE r.title_id = j.title_id AND r.state = 'Queued')
 
         """;
+    private const string Due = ActiveTitle + " AND j.next_attempt_utc <= $now ";
 
     // Приоритет внутри одной карточки. Пауза или исчерпанный бюджет
     // предыдущего сервиса не задерживает следующий. Сведения готовой
@@ -93,7 +94,8 @@ internal sealed partial class MetadataStore
 
         """;
 
-    internal MetadataJob? Take(DateTime now, long configuration, long opened = 0, bool oldest = false)
+    internal MetadataJob? Take(DateTime now, long configuration, long opened = 0, bool oldest = false,
+        bool assistance = false)
     {
         var client = movies?.Find(provider);
         if (client != null && (client.Revision != configuration || client.Availability == 0))
@@ -102,7 +104,10 @@ internal sealed partial class MetadataStore
         if (translating && movies?.Translations.Available != true)
             return null;
         var peer = provider == MovieLookup.PK ? MovieLookup.KU : MovieLookup.PK;
-        var due = movies == null ? Due : Due + (translating ? TranslationDue : MovieDue);
+        var revision = movies?.Llm.Revision;
+        if (assistance && (provider != TmdbLookup.Source || revision == null || movies?.Llm.Available != true))
+            return null;
+        var due = assistance ? AssistanceDue : movies == null ? Due : Due + (translating ? TranslationDue : MovieDue);
         using var db = folders.Open();
         using var command = db.CreateCommand();
         Prepare(command, "SELECT j.title_id " + due + """
@@ -114,17 +119,19 @@ internal sealed partial class MetadataStore
         if (oldest)
             command.CommandText = "SELECT j.title_id " + due + "ORDER BY j.next_attempt_utc, j.title_id LIMIT 1";
         if (command.ExecuteScalar() is not long title)
-            return client == null ? null : TakeSeason(db, command, now, configuration, opened, client.Availability);
+            return assistance || client == null ? null : TakeSeason(db, command, now, configuration, opened, client.Availability);
 
         using var transaction = db.BeginTransaction();
         command.Transaction = transaction;
-        command.CommandText = "SELECT i.generation, i.fingerprint, j.failures, j.priority, j.manual " + due + "AND j.title_id = $id";
+        command.CommandText = "SELECT i.generation, i.fingerprint, j.failures, j.priority, j.manual, j.match_issue, j.llm_outcome " + due + "AND j.title_id = $id";
         command.Parameters.AddWithValue("$id", title);
         long generation;
         string hash;
         int failures;
         bool priority;
         bool manual;
+        string? issue;
+        bool assisted;
         using (var row = command.ExecuteReader())
         {
             if (!row.Read())
@@ -134,6 +141,8 @@ internal sealed partial class MetadataStore
             failures = row.GetInt32(2);
             priority = row.GetBoolean(3) || opened == title;
             manual = row.GetBoolean(4);
+            issue = row[5] as string;
+            assisted = row[6] as string == "Matched";
         }
         var input = ReadInput(command, title);
         if (input == null || input.Fingerprint != hash)
@@ -143,9 +152,12 @@ internal sealed partial class MetadataStore
             transaction.Commit();
             return null;
         }
-        // Прошлые ID и валидаторы продолжают обслуживать просмотр,
-        // но не направляют новый поиск к прежнему результату.
-        var (known, snapshot) = manual ? default : ReadLink(command, title, now);
+        // Ручной поиск начинается с местных признаков. Исключение — сверка
+        // уже принятого выбора модели по ID и подтверждённому названию TMDB.
+        var (known, snapshot) = manual && !assisted ? default : ReadLink(command, title, now);
+        // Локальные признаки остаются неизменными, модель повторно не нужна.
+        var query = assisted && snapshot?.Fields.OriginalName is { } verified
+            ? input.Query with { Name = verified, Alternate = null, FallbackNames = null, Year = snapshot.Fields.Year } : input.Query;
         string? imdb = snapshot?.Fields.Imdb;
         string? tmdb = snapshot?.Fields.Tmdb;
         string? original = null;
@@ -186,21 +198,37 @@ internal sealed partial class MetadataStore
             if (command.ExecuteScalar() is string data)
                 translation = JsonSerializer.Deserialize<MovieTranslation>(data);
         }
-        var request = new MetadataRequest(input.Query, known, snapshot?.Fields.ETag, snapshot?.Fields.LastModifiedUtc,
-            imdb, candidates, priority, configuration, translation, tmdb, original, snapshot?.Fields);
+        var previous = manual ? null : snapshot?.Fields;
+        var request = new MetadataRequest(query, known, previous?.ETag, previous?.LastModifiedUtc,
+            imdb, candidates, priority, configuration, translation, tmdb, original, previous)
+        {
+            RefreshLlmMatch = assisted && known != null
+        };
         if (movies != null && input.Query.Kind == "Series")
         {
             var files = ReadFiles(command, title);
-            request = request with { Series = new(files.Select(f => f.File).ToArray(),
-                manual ? null : ReadSeries(command, title, provider)) };
+            request = request with
+            {
+                Series = new(files.Select(f => f.File).ToArray(),
+                    manual ? null : ReadSeries(command, title, provider))
+            };
         }
 
         var run = Guid.NewGuid().ToString("N");
+        if (assistance)
+        {
+            Prepare(command, "SELECT 1 FROM metadata_refresh WHERE title_id = $id AND state = 'Searching'", ("$id", title));
+            manual = command.ExecuteScalar() != null;
+            var attempt = new LlmAttempt(run, generation, configuration, revision!.Value, issue,
+                LocalEvidence(command, title));
+            request = request with { Assistance = attempt };
+        }
         Execute(command, """
             UPDATE metadata_jobs SET status = 'Running', run_id = $run, last_attempt_utc = $now,
-                next_attempt_utc = NULL, priority = 0
+                next_attempt_utc = CASE WHEN $assist THEN next_attempt_utc END, priority = 0, manual = $manual
             WHERE title_id = $id AND provider = $provider AND kind = 'Title' AND season = -1
-            """, ("$run", run), ("$now", now.Ticks), ("$id", title), ("$provider", provider));
+            """, ("$run", run), ("$now", now.Ticks), ("$id", title), ("$provider", provider),
+            ("$assist", assistance), ("$manual", manual));
         transaction.Commit();
         return new(title, generation, run, configuration, failures, request, manual);
     }
@@ -214,6 +242,8 @@ internal sealed partial class MetadataStore
 
     private bool IsCurrent(SqliteCommand command, MetadataJob job)
     {
+        if (job.Request.Assistance is { } attempt && !AssistanceCurrent(command, job.Title, attempt))
+            return false;
         if (provider == TranslationLookup.Source && movies?.Providers.Any(p => p.Revision.HasValue) != true)
             return false;
         Prepare(command, """
@@ -250,6 +280,8 @@ internal sealed partial class MetadataStore
             return false;
         Prepare(command, "SELECT fingerprint FROM metadata_inputs WHERE title_id = $id", ("$id", job.Title));
         if (current.Fingerprint != command.ExecuteScalar() as string)
+            return false;
+        if (job.Request.Assistance != null && current.Query.DurationMs != job.Request.Title.DurationMs)
             return false;
         // Пока шёл запрос, MKV мог впервые получить заголовок или окончательную
         // длительность. Обычному совпадению без тёзок это не мешает.
@@ -318,6 +350,22 @@ internal sealed partial class MetadataStore
                 result = new NoMatch(Rejection.Conflict);
         }
 
+        if (job.Request.Assistance != null)
+        {
+            // Сохраняем исходную причину отказа и срок обычного поиска.
+            if (result is not MatchedTitle)
+            {
+                var outcome = result is LlmSkipped skipped ? skipped.Reason : result is RetryLater ? "Error" : "Rejected";
+                Execute(command, """
+                    UPDATE metadata_jobs SET status = 'NoMatch', run_id = NULL, manual = 0, llm_outcome = $outcome
+                    WHERE title_id = $id AND run_id = $run
+                    """, ("$id", job.Title), ("$run", job.Run), ("$outcome", outcome));
+                transaction.Commit();
+                return true;
+            }
+            Execute(command, "UPDATE metadata_jobs SET llm_outcome = 'Matched' WHERE title_id = $id AND run_id = $run AND llm_outcome = 'Sent'",
+                ("$id", job.Title), ("$run", job.Run));
+        }
         string status;
         string reason;
         DateTime? next;
@@ -392,7 +440,7 @@ internal sealed partial class MetadataStore
                 && !(match.ExpiresUtc <= now) && !(match.RefreshUtc <= now):
                 if (job.Manual)
                     PrepareReplacement(command, job.Title, match);
-                if (match.ByDuration || job.Manual)
+                if (match.ByDuration || job.Manual && !job.Request.RefreshLlmMatch)
                     Execute(command, "UPDATE metadata_inputs SET namesake_ms = $duration WHERE title_id = $id",
                         ("$id", job.Title), ("$duration", match.ByDuration ? current.Query.DurationMs : null));
                 Save(command, job.Title, current.Query.Kind, match, now);
@@ -548,6 +596,9 @@ internal sealed partial class MetadataStore
                 SELECT 1 FROM metadata_snapshots s WHERE s.provider = $source AND s.id_namespace = metadata_links.id_namespace
                   AND s.object_type = metadata_links.object_type AND s.external_id = metadata_links.external_id
                   AND s.role = 'Title' AND s.language = metadata_links.language AND s.expires_utc > $now);
+            UPDATE metadata_jobs SET llm_outcome = NULL
+            WHERE provider = $source AND llm_outcome = 'Matched' AND NOT EXISTS (
+                SELECT 1 FROM metadata_links WHERE provider = $source AND title_id = metadata_jobs.title_id);
             -- После утраты основной связи одного подтверждения КП недостаточно.
             DELETE FROM metadata_links WHERE object_type = 'Series' AND provider IN ('poiskkino','unofficial')
               AND NOT EXISTS (SELECT 1 FROM metadata_series r WHERE r.title_id = metadata_links.title_id);

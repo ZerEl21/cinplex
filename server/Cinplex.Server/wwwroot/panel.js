@@ -171,13 +171,20 @@ function setupProvider(provider) {
     });
 
     const resets = form.querySelectorAll(".reset-address");
+    const protocol = form.querySelector("#llm-protocol");
     function sync() {
+        if (protocol) {
+            const chat = protocol.value === "chat";
+            for (const element of form.querySelectorAll("[data-llm-web]")) element.hidden = chat;
+            form.querySelector("[data-llm-chat]").hidden = !chat;
+        }
         for (const reset of resets) {
             const input = document.getElementById(reset.getAttribute("aria-controls"));
             reset.hidden = input.value === reset.dataset.default;
         }
         const dirty = [...form.querySelectorAll("input:not([type=hidden])")]
-            .some(input => !input.readOnly && input.value !== input.defaultValue);
+            .some(input => !input.readOnly && input.value !== input.defaultValue) ||
+            [...form.querySelectorAll("select")].some(select => !select.selectedOptions[0]?.defaultSelected);
         form.querySelector('[value="save"]').disabled = !dirty;
         if (check) check.disabled = dirty;
         return dirty;
@@ -202,7 +209,7 @@ function setupProvider(provider) {
         if (event.target !== form && sync() && !confirm("Отменить несохранённые изменения?")) return;
         hide();
         const body = new FormData(event.target, button);
-        const controls = provider.querySelectorAll("input, button");
+        const controls = provider.querySelectorAll("input, button, select");
         for (const control of controls) control.disabled = true;
         feedback.textContent = button.value === "check" ? "Проверяем подключение…" : "Сохраняем…";
         try {

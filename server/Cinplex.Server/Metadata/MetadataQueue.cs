@@ -146,12 +146,19 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
                             if (current.Configuration is long version)
                                 job = current.Store.Take(now, version, Interlocked.Read(ref opened), attempts % 4 == 3);
                         }
+                        // Сначала исчерпываем обычный поиск, включая резервные подключения.
+                        if (job == null && !more && !stores.Any(s => s.Fill) && movies?.Llm.Available == true &&
+                            movies.Tmdb.Revision is long tmdb && movies.Tmdb.Availability > 0)
+                        {
+                            current = stores.Single(s => s.Client == movies.Tmdb);
+                            job = current.Store.Take(now, tmdb, Interlocked.Read(ref opened), assistance: true);
+                        }
                         if (job != null)
                         {
                             Interlocked.CompareExchange(ref opened, 0, job.Title);
                             attempts++;
                             cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-                            cancellation.CancelAfter(TimeSpan.FromSeconds(30));
+                            cancellation.CancelAfter(TimeSpan.FromSeconds(job.Request.Assistance == null ? 30 : 120));
                             response = FetchAsync(current.Client!, job.Request, cancellation.Token);
                             if (movies == null)
                                 nextRequest = DateTime.UtcNow.AddSeconds(1);
@@ -201,6 +208,8 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
     {
         try
         {
+            if (movies != null && request.Assistance != null && client == movies.Tmdb)
+                return await movies.Tmdb.AssistAsync(request, movies.Llm, token).WaitAsync(token);
             if (movies != null && request.Series is { NamesOnly: true })
                 return await movies.SeasonNamesAsync(client.Name, request, token);
             var result = await client.FetchAsync(request, token).WaitAsync(token);

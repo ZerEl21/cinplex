@@ -542,7 +542,7 @@ public sealed class MovieConnectionTests
             Assert.Contains("Kinopoisk API Unofficial", html);
             Assert.DoesNotContain("type=\"password\"", html);
             Assert.DoesNotContain("new-password", html);
-            Assert.AreEqual(3, Regex.Matches(html, """<input type="text" class="provider-key"[^>]+autocomplete="off" """).Count);
+            Assert.AreEqual(4, Regex.Matches(html, """<input type="text" class="provider-key"[^>]+autocomplete="off" """).Count);
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
             Assert.IsNotEmpty(token);
             async Task<string> Post(string name, string action, string? key = null)

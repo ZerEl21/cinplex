@@ -21,12 +21,18 @@ internal sealed partial class MetadataStore
 
     private static RefreshProgress Progress(SqliteCommand command)
     {
-        Prepare(command, """
+        Prepare(command, $$"""
             WITH providers AS (
                 SELECT provider, remaining, allowance, reset_utc, problem, resume_utc FROM metadata_connections
                 WHERE enabled AND provider IN ('tmdb','poiskkino','unofficial')
+            ), assistance AS (
+                SELECT j.title_id {{AssistanceDue}}
+                  AND EXISTS (SELECT 1 FROM providers WHERE provider = 'tmdb' AND (problem IS NULL OR resume_utc <= $now))
+                  AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled
+                    AND (problem IS NULL OR resume_utc <= $now) AND (requests < allowance OR reset_utc <= $now))
             ), work AS (
                 SELECT r.state, r.title_id, r.state <> 'Queued' AND i.active IS NOT 1 AS skipped,
+                    (r.state = 'Searching' AND r.title_id IN (SELECT title_id FROM assistance)) OR
                     r.state = 'Queued' OR (i.active IS 1 AND EXISTS (
                         SELECT 1 FROM metadata_jobs j WHERE j.title_id = r.title_id AND j.manual
                         AND (j.provider IN (SELECT provider FROM providers) OR (j.provider = 'wikidata'
@@ -54,7 +60,7 @@ internal sealed partial class MetadataStore
                 EXISTS (SELECT 1 FROM metadata_jobs WHERE manual AND status = 'Retry') OR
                 EXISTS (SELECT 1 FROM providers WHERE problem IS NOT NULL AND (resume_utc IS NULL OR resume_utc > $now))
             FROM work
-            """, ("$now", DateTime.UtcNow.Ticks));
+            """, ("$now", DateTime.UtcNow.Ticks), ("$provider", TmdbLookup.Source), ("$rules", RulesVersion));
         using var row = command.ExecuteReader();
         row.Read();
         return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2), row.GetInt32(3), row.GetInt32(4),

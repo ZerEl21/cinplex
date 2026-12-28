@@ -127,7 +127,14 @@ internal sealed partial class MovieProvider
         finally { sending.Release(); }
     }
 
-    public async Task<MetadataResult> FetchAsync(MetadataRequest request, CancellationToken token)
+    public Task<MetadataResult> FetchAsync(MetadataRequest request, CancellationToken token) =>
+        FetchAsync(request, null, token);
+
+    internal Task<MetadataResult> AssistAsync(MetadataRequest request, LlmConnection llm, CancellationToken token) =>
+        IsTmdb && request.Assistance != null ? FetchAsync(request, llm, token) :
+            throw new InvalidOperationException();
+
+    private async Task<MetadataResult> FetchAsync(MetadataRequest request, LlmConnection? llm, CancellationToken token)
     {
         var partialSearch = false;
         try
@@ -165,9 +172,10 @@ internal sealed partial class MovieProvider
                 }
                 return new ArtworkGallery(Name, known.Value, until, candidates);
             }
+            var assisted = llm == null ? null : await LlmLookup.FindAsync(request, llm, Get, token);
             if (request.Series != null)
             {
-                var answer = await SeriesLookup.FindAsync(Name, request, Get);
+                var answer = assisted ?? await SeriesLookup.FindAsync(Name, request, Get);
                 if (!IsTmdb)
                     return answer;
                 SeasonSnapshot[] ScheduleSeasons(SeasonSnapshot[] seasons) => seasons.Select(s =>
@@ -183,7 +191,7 @@ internal sealed partial class MovieProvider
             }
             if (!IsTmdb)
                 return await MovieLookup.FindAsync(Name, request, Get);
-            var result = await TmdbLookup.FindAsync(request, Get);
+            var result = assisted ?? await TmdbLookup.FindAsync(request, Get);
             if (result is NeedsConfirmation check)
                 return check with { Movie = Schedule(check.Movie) };
             return result is MatchedTitle match ? Schedule(match) : result;
@@ -216,7 +224,7 @@ internal sealed partial class MovieProvider
                         () => Reserve(request.Configuration, request.Priority), token, previous);
                     partialSearch = request.ConfirmFilm || request.CanCheckTypes;
                     var details = IsTmdb ? path.StartsWith("3/movie/", StringComparison.Ordinal) : !path.Contains('?');
-                    if ((details || request.Series != null || request.Gallery) && response.ExpiresUtc <= Now)
+                    if ((details || request.Series != null || request.Gallery || request.Assistance != null) && response.ExpiresUtc <= Now)
                         throw new RequestFailure(Problem.Cache);
                     lock (gate)
                     {
@@ -226,6 +234,13 @@ internal sealed partial class MovieProvider
                             Save(state.At(Now) with { Failures = 0 });
                     }
                     return response;
+                }
+                catch (RequestFailure ex) when (request.Assistance != null && ex.Code == Problem.Missing &&
+                    (path.EndsWith(",credits") || path.Contains(",credits,") ||
+                        path.Contains("/season/") && !path.Contains("append_to_response")))
+                {
+                    // Инструмент может проверять ID из веб-поиска, которого нет в TMDB.
+                    return new(default, Now);
                 }
                 finally { sending.Release(); }
             }
