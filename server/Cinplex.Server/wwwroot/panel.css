@@ -98,7 +98,10 @@ label { font-size: 15px; }
     color: var(--subtle);
 }
 .row .source svg { color: #dfdbf2; padding: 4px; background: none; width: 32px; }
-.path:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #ab93ff1f; }
+.path:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px #ab93ff1f;
+}
 .library-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0 16px; }
 .library-search .path { height: 40px; flex: 1 1 190px; padding-right: 12px; }
 .library-search button { height: 40px; }
@@ -181,7 +184,6 @@ footer { color: #9495a8; font-size: 14px; justify-content: center; padding: 24px
 .source-name { display: inline; padding: 0; }
 .source-name:hover, .entry:hover strong, .accent, .waiting, .running { color: var(--accent); }
 .folder-heading { flex-wrap: wrap; gap: 12px; }
-.metadata-progress:not(:empty) { margin-top: 6px; }
 .scan-info { flex-wrap: wrap; font-size: 13px; font-weight: 400; color: var(--subtle); }
 .scan-info > * + *::before { content: "·"; padding: 0 6px; color: #818297; }
 .location + .scan-info { margin-top: 4px; }
@@ -468,6 +470,43 @@ dialog::backdrop { background: #060512b8; backdrop-filter: blur(5px); }
 .refresh-options p { font-size: 14px; }
 .refresh-options a:not(.primary) { justify-content: flex-start; padding: 6px 0; color: var(--accent); }
 .refresh-options .scan-info { margin-top: 10px; }
+.metadata-progress:not(:empty) {
+    margin-top: 16px;
+    color: var(--subtle);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+.refresh-head, .refresh-step {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 2px 12px;
+}
+.refresh-head { color: #faf9ff; font-size: 16px; }
+.refresh-head strong, .refresh-step strong { font-weight: 600; }
+.refresh-head span { color: var(--accent); font-size: 14px; }
+.metadata-progress progress {
+    display: block;
+    width: 100%;
+    height: 6px;
+    margin: 10px 0 14px;
+    appearance: none;
+    border: 0;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #ffffff19;
+    accent-color: var(--accent);
+}
+.metadata-progress progress::-webkit-progress-bar { background: transparent; }
+.metadata-progress progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
+.metadata-progress progress::-moz-progress-bar { background: var(--accent); }
+.metadata-progress progress[value="0"]::-webkit-progress-value { background: transparent; }
+.refresh-step { margin-top: 10px; color: #eeebfc; }
+.refresh-step strong { color: var(--accent); }
+.refresh-detail { display: flex; flex-wrap: wrap; font-size: 13px; margin-top: 2px; gap: 0 14px; }
+.refresh-calls { padding-top: 12px; margin-top: 14px; border-top: 1px solid var(--line); }
+.metadata-progress p { color: #ffcf9f; }
 .provider {
     background: #1b1a2a;
     border: 1px solid var(--line);
@@ -502,14 +541,85 @@ dialog::backdrop { background: #060512b8; backdrop-filter: blur(5px); }
 .provider-body .actions .primary { height: 40px; }
 .key-form { display: contents; }
 .key-form .heading { margin: 10px 0 4px; min-height: 24px; }
-.key-form .llm-tasks { display: grid; gap: 12px; margin-block: 18px 8px; }
-.llm-tasks label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-.llm-tasks input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.llm-tasks { width: 100%; padding-block: 4px; }
+.llm-tasks button {
+    width: 100%;
+    background: transparent;
+    color: #faf9ff;
+    font-size: 15px;
+    border-radius: 6px;
+    padding: 8px 0;
+    text-align: left;
+    justify-content: space-between;
+}
+.llm-tasks button::after {
+    content: "";
+    flex: none;
+    width: 38px;
+    height: 22px;
+    border-radius: 12px;
+    background: radial-gradient(circle at 11px 50%, #faf9ff 7.5px, transparent 8.5px) #55536a;
+}
+.llm-tasks button[aria-checked="true"]::after {
+    background: radial-gradient(circle at 27px 50%, #201636 7.5px, transparent 8.5px) var(--accent);
+}
+.llm-tasks button:enabled:hover { color: var(--accent); }
+.llm-tasks button + .llm-notice { margin: 0 0 10px; padding-right: 40px; }
+.llm-tasks .llm-notice { max-width: none; }
 .key-form a, .reset-address { padding: 0; font-size: 13px; font-weight: 500; }
 .reset-address { background: none; color: var(--accent); }
 .reset-address:hover { background: none; color: white; }
 .key-form .path { padding-inline: 12px; }
-.key-form select { background: #1b1a2a; color: white; width: 100%; font: inherit; border: 0; }
+.key-form .path:has(select) { padding: 0; }
+.key-form .path:has(select:not(:focus-visible)) { border-color: #ffffff21; box-shadow: none; }
+.key-form select {
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    padding: 0 12px;
+    background: transparent;
+    color: #faf9ff;
+    font: inherit;
+    border: 0;
+    border-radius: inherit;
+    outline: none;
+    cursor: pointer;
+}
+.key-form option { background: #1b1a2a; color: #faf9ff; }
+@supports (appearance: base-select) {
+    .key-form select, .key-form select::picker(select) { appearance: base-select; }
+    .key-form select { display: flex; align-items: center; gap: 12px; }
+    .key-form .path:has(select:open) { border-color: var(--accent); box-shadow: 0 0 0 3px #ab93ff1f; }
+    .key-form select:hover { background: #ffffff06; }
+    .key-form select::picker-icon {
+        content: "";
+        flex: 0 0 8px;
+        height: 8px;
+        margin: 0 5px 4px auto;
+        border: solid var(--subtle);
+        border-width: 0 1.5px 1.5px 0;
+        transform: rotate(45deg);
+    }
+    .key-form select:open::picker-icon { transform: translateY(4px) rotate(225deg); border-color: var(--accent); }
+    .key-form select::picker(select) {
+        margin-block: 5px;
+        padding: 5px;
+        border-radius: 12px;
+        border: 1px solid #ffffff25;
+        background: #242235;
+        box-shadow: 0 10px 30px #0007;
+    }
+    .key-form option {
+        padding: 9px 12px;
+        border-radius: 7px;
+        background: transparent;
+        cursor: pointer;
+        gap: 10px;
+    }
+    .key-form option:checked { color: #e0d1ff; background: #bc9cff1c; }
+    .key-form option:hover, .key-form option:focus { background: #44375f; outline: none; }
+    .key-form option::checkmark { order: 1; margin-left: auto; color: var(--accent); }
+}
 .provider-body .llm-notice { font-size: 14px; color: #cec9df; line-height: 1.5; margin: 8px 0; }
 .provider-key:not(.revealed) { -webkit-text-security: disc; }
 .provider-key::placeholder { -webkit-text-security: none; }

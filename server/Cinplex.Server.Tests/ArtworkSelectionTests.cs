@@ -59,11 +59,14 @@ public sealed partial class ArtworkTests
         }
     }
 
-    private static void EnableArtwork(MovieConnections clients, bool chat = false, int limit = 100, bool recognition = false)
+    private static void EnableArtwork(MovieConnections clients, bool chat = false, int limit = 100, bool recognition = false,
+        string effort = "medium")
     {
         Assert.IsNull(clients.Llm.SaveSettings("synthetic", "https://example.org/v1/", "test-model",
-            chat ? "chat" : "responses", limit, true, recognition, true, "medium"));
-        Assert.IsTrue(clients.Llm.Toggle(true));
+            chat ? "chat" : "responses", limit, true, effort));
+        Assert.IsTrue(clients.Llm.SetTask("artwork", true));
+        if (recognition)
+            Assert.IsTrue(clients.Llm.SetTask("recognition", true));
     }
 
     private static async Task Improve(Index index, MovieConnections clients, string expected = "Done")
@@ -89,9 +92,13 @@ public sealed partial class ArtworkTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task SelectionUsesOneRequestPerRoleAndOnlyPublicPreviews(bool chat)
+    [DataRow(false, "medium")]
+    [DataRow(false, "high")]
+    [DataRow(false, "xhigh")]
+    [DataRow(true, "medium")]
+    [DataRow(true, "high")]
+    [DataRow(true, "xhigh")]
+    public async Task SelectionUsesOneRequestPerRoleAndOnlyPublicPreviews(bool chat, string effort)
     {
         using var index = new Index();
         index.Add(1, "Local.Name.2019.mkv");
@@ -99,7 +106,7 @@ public sealed partial class ArtworkTests
         var designer = new Designer();
         var api = new Fixture { Model = designer };
         using var clients = api.Build(index);
-        EnableArtwork(clients, chat);
+        EnableArtwork(clients, chat, effort: effort);
         var store = await api.Prepare(index, clients, Tm);
         Assert.IsNull(clients.Llm.Revision);
         Assert.AreEqual("Waiting", index.Sql("SELECT improve_stage FROM artwork_jobs"));
@@ -123,7 +130,7 @@ public sealed partial class ArtworkTests
             var instruction = chat ? body.GetProperty("messages")[0].GetProperty("content") : body.GetProperty("instructions");
             Assert.Contains(logo ? "отдельного сезона" : "Символ", instruction.GetString()!);
             Assert.IsFalse(body.TryGetProperty("tools", out _));
-            Assert.AreEqual(logo ? "xhigh" : "medium", (chat ? body.GetProperty("reasoning_effort") :
+            Assert.AreEqual(effort, (chat ? body.GetProperty("reasoning_effort") :
                 body.GetProperty("reasoning").GetProperty("effort")).GetString());
             var content = (chat ? body.GetProperty("messages")[1] : body.GetProperty("input")[0]).GetProperty("content");
             Assert.AreEqual(3, content.GetArrayLength());
@@ -206,11 +213,21 @@ public sealed partial class ArtworkTests
         var job = store.Take(DateTime.UtcNow, clients.Tmdb.Revision!.Value)!;
         var match = new MatchedTitle(new(Tm, "80"), "Маяк", "Beacon", 2019, ExpiresUtc: DateTime.UtcNow.AddMonths(6));
         Assert.IsTrue(store.Complete(job, match, DateTime.UtcNow, clients.Tmdb));
+        Assert.IsTrue(store.Progress() is { Remaining: 1, WaitingForImages: 1, ImagesLeft: 1, ArtworkCalls: 0 });
         await Run(index, clients, false);
         Assert.AreEqual(1, store.Progress().Improvements);
         Assert.IsTrue(store.Progress().Busy);
+        designer.BeforeReply = _ =>
+        {
+            // Смена задачи распознавания не отменяет уже отправленный запрос оформления.
+            clients.Llm.SetTask("recognition", !clients.Llm.Info.Recognition);
+            return Task.CompletedTask;
+        };
         await Improve(index, clients);
         Assert.IsFalse(store.Progress().Busy);
+        Assert.AreEqual(0, store.Progress().Remaining);
+        Assert.AreEqual(calls, store.Progress().ArtworkCalls);
+        Assert.AreEqual(0, store.Progress().RecognitionCalls);
         Assert.AreEqual(calls, clients.Llm.Info.Requests);
         Assert.AreEqual(rejectBackdrop ? 0L : 1L, index.Sql("SELECT count(*) FROM artwork_picks"));
         Assert.AreEqual(original.Logo, index.Movie.Title.Logo);
@@ -331,7 +348,7 @@ public sealed partial class ArtworkTests
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         designer.BeforeReply = _ =>
         {
-            clients.Llm.Toggle(false);
+            clients.Llm.SetTask("artwork", false);
             done.TrySetResult();
             return Task.CompletedTask;
         };

@@ -45,11 +45,10 @@ internal sealed class LlmArtworkProtocol(string title, bool series, int? year, b
         });
     }
 
-    internal object Body(string model, bool chat, string backdropEffort)
+    internal object Body(string model, bool chat, string effort)
     {
         if (previews.Length < 1 || previews.Length > (logo ? 6 : 14))
             throw new ArgumentOutOfRangeException(nameof(previews));
-        var effort = logo ? "xhigh" : backdropEffort;
         var instructions = logo ? LogoText : DesignerText;
         var schema = Schema();
         var content = new List<object>();

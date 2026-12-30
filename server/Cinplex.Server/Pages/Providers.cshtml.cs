@@ -36,7 +36,7 @@ public sealed class ProvidersModel : PageModel
     public async Task<IActionResult> OnPostAsync([FromForm] string provider, [FromForm] string action,
         [FromForm] string? key, [FromForm] string? address, [FromForm] string? images,
         [FromForm] string? protocol, [FromForm] string? model, [FromForm] int limit, [FromForm] bool web,
-        [FromForm] bool recognition, [FromForm] bool artwork, [FromForm] string? effort, CancellationToken token)
+        [FromForm] string? effort, CancellationToken token)
     {
         ModelState.Clear();
         if (provider == LlmConnection.Source)
@@ -53,16 +53,17 @@ public sealed class ProvidersModel : PageModel
             }
             if (action == "save")
             {
-                Error = llm.SaveSettings(key?.Trim(), address?.Trim(), model?.Trim(), protocol, limit, web,
-                    recognition || (effort == null && !artwork), artwork, effort ?? "xhigh");
+                Error = llm.SaveSettings(key?.Trim(), address?.Trim(), model?.Trim(), protocol, limit, web, effort ?? "xhigh");
                 if (Error != null)
                 {
                     ErrorFor = provider;
                     return Page();
                 }
             }
-            else if (action is not ("disable" or "enable" or "remove") ||
-                !llm.Toggle(action == "enable", action == "remove"))
+            else if (action == "remove")
+                llm.Remove();
+            else if (action is not ("recognition-on" or "recognition-off" or "artwork-on" or "artwork-off") ||
+                !llm.SetTask(action.Split('-')[0], action.EndsWith("-on", StringComparison.Ordinal)))
                 return BadRequest();
             return RedirectToPage(new { updated = provider });
         }

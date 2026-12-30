@@ -17,10 +17,13 @@ internal sealed class LlmConnection : IDisposable
     internal const string DefaultModel = "gpt-6-luna";
     internal const int DefaultLimit = 100;
     private sealed record Settings(string Protocol, string Address, string Model, string Key, bool Web = false);
-    private sealed record State(long Revision, byte[]? Secret, bool Enabled, int Limit, int Requests,
+    private sealed record State(long Revision, byte[]? Secret, int Limit, int Requests,
         DateTime Reset, Problem? Problem = null, DateTime? Resume = null,
-        bool Recognition = true, bool Artwork = false, string Effort = "xhigh", Problem? ArtworkProblem = null)
+        bool Recognition = false, bool Artwork = false, string Effort = "xhigh", Problem? ArtworkProblem = null,
+        long ArtRevision = 0)
     {
+        internal bool Enabled => Recognition || Artwork;
+
         internal State At(DateTime now)
         {
             var next = Reset <= now ? this with { Requests = 0, Reset = now.AddDays(1) } : this;
@@ -34,10 +37,10 @@ internal sealed class LlmConnection : IDisposable
     private readonly object gate = new();
     private volatile State state;
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
-    internal long? Revision => state is { Enabled: true, Recognition: true } current ? current.Revision : null;
-    internal bool Available => state.At(Now) is { Enabled: true, Recognition: true, Problem: null } current && current.Requests < current.Limit;
-    internal long? ArtworkRevision => state is { Enabled: true, Artwork: true } current ? current.Revision : null;
-    internal int ArtworkRemaining => state.At(Now) is { Enabled: true, Artwork: true, ArtworkProblem: null } current &&
+    internal long? Revision => state is { Recognition: true } current ? current.Revision : null;
+    internal bool Available => state.At(Now) is { Recognition: true, Problem: null } current && current.Requests < current.Limit;
+    internal long? ArtworkRevision => state is { Artwork: true } current ? current.ArtRevision : null;
+    internal int ArtworkRemaining => state.At(Now) is { Artwork: true, ArtworkProblem: null } current &&
         (current.Problem is null or Problem.InvalidResponse or Problem.InvalidRequest)
             ? Math.Max(0, current.Limit - current.Requests) : 0;
     internal bool ArtworkAvailable => ArtworkRemaining > 0;
@@ -55,16 +58,18 @@ internal sealed class LlmConnection : IDisposable
         using var command = db.CreateCommand();
         command.CommandText = """
             SELECT revision, secret, enabled, allowance, requests, reset_utc, problem, resume_utc,
-                llm_recognition, llm_artwork, llm_effort, llm_art_problem
+                llm_recognition, llm_artwork, llm_effort, llm_art_problem, llm_art_revision
             FROM metadata_connections WHERE provider = 'llm'
             """;
         using var row = command.ExecuteReader();
-        state = row.Read() ? new(row.GetInt64(0), row.IsDBNull(1) ? null : (byte[])row[1], row.GetBoolean(2),
+        // Раньше выбранные флажки могли храниться при выключенном общем подключении.
+        state = row.Read() ? new(row.GetInt64(0), row.IsDBNull(1) ? null : (byte[])row[1],
             row.GetInt32(3), row.GetInt32(4), new(row.GetInt64(5), DateTimeKind.Utc),
             row.IsDBNull(6) ? null : Enum.Parse<Problem>(row.GetString(6)),
             row.IsDBNull(7) ? null : new DateTime(row.GetInt64(7), DateTimeKind.Utc),
-            row.GetBoolean(8), row.GetBoolean(9), row.GetString(10), row.IsDBNull(11) ? null : Enum.Parse<Problem>(row.GetString(11)))
-            : new(0, null, false, DefaultLimit, 0, DateTime.MinValue);
+            row.GetBoolean(2) && row.GetBoolean(8), row.GetBoolean(2) && row.GetBoolean(9), row.GetString(10),
+            row.IsDBNull(11) ? null : Enum.Parse<Problem>(row.GetString(11)), row.GetInt64(12))
+            : new(0, null, DefaultLimit, 0, DateTime.MinValue);
         if (state.Enabled && Read(state) == null)
             state = state with { Problem = Problem.Unreadable, Resume = null };
     }
@@ -94,15 +99,13 @@ internal sealed class LlmConnection : IDisposable
         }
     }
 
-    // При смене маршрута не передаём сохранённый ключ новому получателю.
-    // Сохранение не делает запросов. Включение обработки медиатеки отдельно.
+    // Смена адреса сохраняет ключ. Новый получатель увидит его только
+    // при проверке или явном включении задачи.
     internal string? SaveSettings(string? key, string? address, string? model, string? protocol, int limit, bool web = false,
-        bool recognition = true, bool artwork = false, string effort = "xhigh")
+        string effort = "xhigh")
     {
         if (effort is not ("medium" or "high" or "xhigh"))
-            return "Выберите уровень рассуждений для фонов.";
-        if (!recognition && !artwork)
-            return "Выберите хотя бы одну задачу модели. Чтобы приостановить обе, отключите подключение.";
+            return "Выберите уровень рассуждений для фонов и логотипов.";
         if (protocol is not ("responses" or "chat"))
             return "Выберите формат API.";
         if (address == null || TmdbRoutes.HttpsRoot(address) is not { } root ||
@@ -118,20 +121,26 @@ internal sealed class LlmConnection : IDisposable
             lock (gate)
             {
                 var current = state.At(Now);
+                var previous = Read(current);
                 if (string.IsNullOrEmpty(key))
-                {
-                    if (Read(current) is not { } saved)
-                        return "Введите API-ключ.";
-                    if (root.AbsoluteUri != saved.Address)
-                        return "Для нового адреса введите ключ заново.";
-                    key = saved.Key;
-                }
+                    key = previous?.Key;
+                if (string.IsNullOrEmpty(key))
+                    return "Введите API-ключ.";
                 if (key.Length > 4096 || key.Any(c => c is < '!' or > '~'))
                     return "Введите API-ключ без пробелов.";
                 var data = new Settings(protocol, root.AbsoluteUri, model, key, web && protocol == "responses");
                 var secret = MovieProvider.Protect(JsonSerializer.Serialize(data));
-                Write(new(current.Revision + 1, secret, false, limit, current.Requests, current.Reset,
-                    Recognition: recognition, Artwork: artwork, Effort: effort));
+                var sameAddress = previous?.Address == data.Address;
+                var changed = previous == null || !sameAddress || previous.Key != data.Key || previous.Model != model || previous.Protocol != protocol;
+                Write(current with
+                {
+                    Revision = current.Revision + (changed || previous?.Web != data.Web ? 1 : 0),
+                    ArtRevision = current.ArtRevision + (changed || current.Effort != effort ? 1 : 0),
+                    Secret = secret, Limit = limit, Effort = effort,
+                    Recognition = sameAddress && current.Recognition, Artwork = sameAddress && current.Artwork,
+                    Problem = changed ? null : current.Problem, Resume = changed ? null : current.Resume,
+                    ArtworkProblem = changed || current.Effort != effort ? null : current.ArtworkProblem
+                });
             }
         }
         catch (CryptographicException) { return "Windows не удалось сохранить ключ."; }
@@ -139,28 +148,40 @@ internal sealed class LlmConnection : IDisposable
         return null;
     }
 
-    internal bool Toggle(bool enabled, bool remove = false)
+    // Ревизии независимы, чтобы переключение одной задачи не отменяло запрос другой.
+    internal bool SetTask(string task, bool enabled)
     {
         lock (gate)
         {
             var current = state.At(Now);
-            if (current.Secret == null || enabled && Read(current) == null)
+            if (task is not ("recognition" or "artwork") || current.Secret == null || enabled && Read(current) == null)
                 return false;
-            Write(current with
+            if ((task == "recognition" ? current.Recognition : current.Artwork) == enabled)
+                return true;
+            Write(task == "recognition" ? current with
             {
                 Revision = current.Revision + 1,
-                Enabled = enabled && !remove,
-                Secret = remove ? null : current.Secret,
-                Recognition = remove || current.Recognition,
-                Artwork = !remove && current.Artwork,
-                Effort = remove ? "xhigh" : current.Effort,
-                ArtworkProblem = null,
-                Problem = remove ? null : current.Problem,
-                Resume = remove ? null : current.Resume
+                Recognition = enabled
+            } : current with
+            {
+                ArtRevision = current.ArtRevision + 1,
+                Artwork = enabled,
+                ArtworkProblem = null
             });
         }
         folders.NotifyCatalog();
         return true;
+    }
+
+    internal void Remove()
+    {
+        lock (gate)
+        {
+            var current = state.At(Now);
+            Write(new(current.Revision + 1, null, current.Limit, current.Requests, current.Reset,
+                ArtRevision: current.ArtRevision + 1));
+        }
+        folders.NotifyCatalog();
     }
 
     // До HTTP списываем попытку и отмечаем её на карточке. После обрыва
@@ -193,18 +214,25 @@ internal sealed class LlmConnection : IDisposable
             command.Parameters.AddWithValue("$tmdb", attempt.TmdbRevision);
             if (command.ExecuteNonQuery() != 1)
                 return false;
+            command.CommandText = """
+                UPDATE metadata_refresh SET recognition_calls = recognition_calls + 1
+                WHERE state = 'Searching' AND title_id = (SELECT title_id FROM metadata_jobs WHERE run_id = $run AND manual)
+                """;
+            command.ExecuteNonQuery();
             command.Parameters.Clear();
         }
         command.CommandText = """
             INSERT INTO metadata_connections(provider, revision, secret, enabled, allowance, remaining, reset_utc,
-                requests, problem, resume_utc, llm_recognition, llm_artwork, llm_effort, llm_art_problem)
+                requests, problem, resume_utc, llm_recognition, llm_artwork, llm_effort, llm_art_problem, llm_art_revision)
             VALUES ('llm', $revision, $secret, $enabled, $limit, 0, $reset, $requests, $problem, $resume,
-                $recognition, $artwork, $effort, $artProblem)
+                $recognition, $artwork, $effort, $artProblem, $artRevision)
             ON CONFLICT(provider) DO UPDATE SET revision = $revision, secret = $secret, enabled = $enabled,
                 allowance = $limit, reset_utc = $reset, requests = $requests, problem = $problem, resume_utc = $resume,
-                llm_recognition = $recognition, llm_artwork = $artwork, llm_effort = $effort, llm_art_problem = $artProblem
+                llm_recognition = $recognition, llm_artwork = $artwork, llm_effort = $effort, llm_art_problem = $artProblem,
+                llm_art_revision = $artRevision
             """;
         command.Parameters.AddWithValue("$revision", next.Revision);
+        command.Parameters.AddWithValue("$artRevision", next.ArtRevision);
         command.Parameters.AddWithValue("$secret", (object?)next.Secret ?? DBNull.Value);
         command.Parameters.AddWithValue("$enabled", next.Enabled);
         command.Parameters.AddWithValue("$limit", next.Limit);
@@ -256,7 +284,7 @@ internal sealed class LlmConnection : IDisposable
         lock (gate)
         {
             current = state.At(Now);
-            if (attempt != null && (!current.Enabled || current.Revision != attempt.Revision || current.Problem != null))
+            if (attempt != null && (!current.Recognition || current.Revision != attempt.Revision || current.Problem != null))
                 return new(Problem: Problem.Changed);
             if (current.Requests >= current.Limit)
                 return new(Problem: Problem.Daily);
@@ -287,7 +315,7 @@ internal sealed class LlmConnection : IDisposable
         lock (gate)
         {
             current = state.At(Now);
-            if (current.Revision != revision || !ArtworkAvailable || Read(current) is not { } config)
+            if (current.ArtRevision != revision || !ArtworkAvailable || Read(current) is not { } config)
                 return new(null, Problem.Changed);
             settings = config;
         }
@@ -297,7 +325,7 @@ internal sealed class LlmConnection : IDisposable
         {
             token.ThrowIfCancellationRequested();
             current = state.At(Now);
-            if (current.Revision != revision || !ArtworkAvailable ||
+            if (current.ArtRevision != revision || !ArtworkAvailable ||
                 !Write(current with { Requests = current.Requests + 1 }, markArtwork: mark))
                 return new(null, Problem.Changed);
         }
@@ -343,7 +371,7 @@ internal sealed class LlmConnection : IDisposable
     {
         lock (gate)
         {
-            if (state.Revision != current.Revision)
+            if (artwork ? state.ArtRevision != current.ArtRevision : state.Revision != current.Revision)
                 return false;
             // Ответ соседней карточки не снимает новую паузу или отказ по ключу.
             if (artwork && (error is null or Problem.InvalidResponse))

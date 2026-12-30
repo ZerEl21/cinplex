@@ -16,7 +16,7 @@ internal sealed partial class MetadataStore
                     ("$id", job.Title), ("$role", pick.Role), ("$key", pick.Key));
             else
                 Execute(command, """
-                    UPDATE artwork_jobs SET improve_stage = 'Waiting' WHERE title_id = $id AND season = -1
+                    UPDATE artwork_jobs SET improve_stage = 'Waiting', improve_manual = 0 WHERE title_id = $id AND season = -1
                         AND improve_stage = 'Done' AND EXISTS (
                             SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork)
                     """, ("$id", job.Title));
@@ -46,12 +46,19 @@ internal sealed partial class MetadataStore
             UPDATE artwork_jobs SET improve_stage = $stage || 'Sent'
             WHERE title_id = $id AND season = -1 AND improve_stage = $stage
                 AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm'
-                    AND enabled AND llm_artwork AND revision = $llm)
+                    AND enabled AND llm_artwork AND llm_art_revision = $llm)
                 AND ($stage = 'Backdrop' OR EXISTS (SELECT 1 FROM artwork_picks WHERE title_id = $id
                     AND role = 'Draft' AND file_key = $draft AND expires_utc > $now))
             """, ("$stage", job.ImproveStage), ("$id", job.Title), ("$llm", job.LlmRevision),
             ("$draft", job.Draft), ("$now", now.Ticks));
-        return command.ExecuteNonQuery() == 1;
+        if (command.ExecuteNonQuery() != 1)
+            return false;
+        Execute(command, """
+            UPDATE metadata_refresh SET artwork_calls = artwork_calls + 1
+            WHERE title_id = $id AND state = 'Matched' AND EXISTS (
+                SELECT 1 FROM artwork_jobs WHERE title_id = $id AND season = -1 AND improve_manual)
+            """, ("$id", job.Title));
+        return true;
     }
 
     internal bool SaveSelection(ArtworkJob job, ArtworkOption[] ranked, bool sent, bool failed)
@@ -70,7 +77,7 @@ internal sealed partial class MetadataStore
                     SELECT 1 FROM artwork_jobs
                     WHERE title_id = $id AND season = -1 AND improve_stage = $expected
                       AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm'
-                        AND enabled AND llm_artwork AND revision = $llm)
+                        AND enabled AND llm_artwork AND llm_art_revision = $llm)
                     """, ("$id", job.Title), ("$expected", job.ImproveStage + (sent ? "Sent" : "")),
                     ("$llm", job.LlmRevision));
                 if (command.ExecuteScalar() == null)

@@ -182,7 +182,7 @@ public sealed partial class TmdbTests
             if (path.Contains(",credits"))
             {
                 if (mode == "disabled")
-                    clients.Llm.Toggle(false);
+                    clients.Llm.SetTask("recognition", false);
                 else if (mode == "refresh")
                     Assert.IsTrue(store.RequestRefresh());
                 else

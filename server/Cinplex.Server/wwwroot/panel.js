@@ -39,6 +39,8 @@ async function loadRefresh(form) {
         if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
         if (refresh.open && options.querySelector('[data-refresh-busy="true"]'))
             refreshTimer = setTimeout(loadRefresh, 1500);
+        else if (refresh.open && options.querySelector('[data-refresh-paused="true"]'))
+            refreshTimer = setTimeout(loadRefresh, 30000);
     } catch {
         options.textContent = "Нет ответа сервера. Откройте окно ещё раз, чтобы проверить состояние медиатеки.";
     } finally {
@@ -172,6 +174,7 @@ function setupProvider(provider) {
 
     const resets = form.querySelectorAll(".reset-address");
     const protocol = form.querySelector("#llm-protocol");
+    const switches = provider.querySelectorAll('[role="switch"]');
     function sync() {
         if (protocol) {
             const chat = protocol.value === "chat";
@@ -183,11 +186,11 @@ function setupProvider(provider) {
             reset.hidden = input.value === reset.dataset.default;
         }
         const dirty = [...form.querySelectorAll("input:not([type=hidden])")]
-            .some(input => input.type === "checkbox" ? input.checked !== input.defaultChecked :
-                !input.readOnly && input.value !== input.defaultValue) ||
+            .some(input => !input.readOnly && input.value !== input.defaultValue) ||
             [...form.querySelectorAll("select")].some(select => !select.selectedOptions[0]?.defaultSelected);
         form.querySelector('[value="save"]').disabled = !dirty;
         if (check) check.disabled = dirty;
+        for (const control of switches) control.disabled = dirty || field.dataset.saved !== "true";
         return dirty;
     }
     for (const reset of resets) {
@@ -200,7 +203,8 @@ function setupProvider(provider) {
     }
     sync();
     form.addEventListener("input", () => {
-        feedback.textContent = sync() ? "Сохраните изменения перед проверкой." : "";
+        feedback.textContent = sync() ? (protocol ? "Сохраните изменения перед переключением задач или проверкой." :
+            "Сохраните изменения перед проверкой.") : "";
     });
     provider.addEventListener("submit", async event => {
         event.preventDefault();
@@ -233,6 +237,10 @@ function setupProvider(provider) {
             provider.replaceWith(updated);
             setupProvider(updated);
             if (updated.open) {
+                if (button.matches('[role="switch"]')) {
+                    document.getElementById(button.id)?.focus({ preventScroll: true });
+                    return;
+                }
                 const target = updated.querySelector('button:enabled[value="' + button.value + '"]') ??
                     updated.querySelector('[value="check"]') ?? updated.querySelector("summary");
                 target.focus({ preventScroll: true });

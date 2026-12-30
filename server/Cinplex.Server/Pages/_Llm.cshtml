@@ -20,14 +20,25 @@
         <strong>Языковая модель</strong>
         <span class="state @(!llm.Enabled ? "" : status == "Включено" ? "ready" : "missing")">@status</span>
         <svg aria-hidden="true"><use href="#next"/></svg>
-        <span class="provider-note">@(llm.Recognition ? llm.Artwork ? "Распознавание и оформление" : "Распознавание через TMDB" : "Фоны и логотипы")</span>
+        <span class="provider-note">@(llm.Enabled && !llm.Recognition ? "Фоны и логотипы" :
+            llm.Enabled && !llm.Artwork ? "Распознавание через TMDB" : "Распознавание и оформление")</span>
     </summary>
     <div class="provider-body">
-        <p class="llm-notice">При спорном распознавании сервис получит имена файлов без путей, названия из папок
-            и контейнеров, год, длительность, издание, сведения о сериях и варианты TMDB. Для распознавания нужен TMDB.</p>
-        <p class="llm-notice">Для оформления сервис получит название, год, тип и превью изображений поставщиков.
-            Нужна поддержка изображений. Для ранее добавленных карточек используйте «Обновить названия и постеры».
-            Запросы могут быть платными. Проверка подключения использует вымышленный пример без изображений.</p>
+        <form class="llm-tasks" method="post">
+            <input type="hidden" name="provider" value="llm">
+            <button type="submit" role="switch" id="llm-recognition" name="action" disabled="@(!llm.Saved)"
+                    aria-checked="@(llm.Recognition ? "true" : "false")" aria-describedby="recognition-info"
+                    value="@(llm.Recognition ? "recognition-off" : "recognition-on")">Помогать распознавать фильмы и сериалы</button>
+            <p id="recognition-info" class="llm-notice">Для спорных карточек сервис получит имена файлов без путей,
+                названия из папок и контейнеров, год, длительность, издание, сведения о сериях и варианты TMDB.</p>
+            <button type="submit" role="switch" id="llm-artwork" name="action" disabled="@(!llm.Saved)"
+                    aria-checked="@(llm.Artwork ? "true" : "false")" aria-describedby="artwork-info"
+                    value="@(llm.Artwork ? "artwork-off" : "artwork-on")">Улучшать выбор фонов и логотипов</button>
+            <p id="artwork-info" class="llm-notice">Модель получит название, год, тип и превью изображений.
+                Для уже добавленных карточек используйте «Обновить названия и постеры».</p>
+            <p class="llm-notice">@(llm.Saved ? "Переключатели действуют сразу." : "Сохраните подключение, чтобы включить задачи.")
+                Запросы могут быть платными. Проверка связи использует вымышленный пример без изображений.</p>
+        </form>
         @if (llm.Enabled && llm.ArtworkProblem != null)
         {
             <p class="missing">Модель отклонила запрос оформления. Проверьте поддержку изображений и уровня рассуждений.</p>
@@ -77,7 +88,7 @@
             {
                 <p class="ready">@(llm.Enabled ? llm.Artwork ? llm.Recognition ? "Распознавание и оформление включены." :
                     "Оформление включено." : "Распознавание включено." : llm.Saved ?
-                    "Настройки сохранены. Распознавание выключено. Оформление выключено." : "Ключ и настройки удалены.")</p>
+                    "Настройки сохранены. Обе задачи выключены." : "Ключ и настройки удалены.")</p>
             }
         </div>
     </div>

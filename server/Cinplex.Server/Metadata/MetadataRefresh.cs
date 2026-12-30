@@ -7,7 +7,21 @@ internal sealed record RefreshProgress(int Total, int Pending, int Updated, int 
     int ArtworkPending, DateTime? ArtworkRetryUtc, bool Connected, bool Limited, bool Retry,
     int Improvements, int ImprovementErrors)
 {
-    internal bool Busy => Connected && (Pending > 0 || ArtworkPending > 0 || Improvements > 0);
+    // Остаток считаем по уникальным карточкам. Модель может выбирать фон сериала,
+    // пока обычная очередь ещё загружает изображения отдельных сезонов.
+    internal int Remaining { get; init; }
+    internal int ImagesLeft { get; init; }
+    internal int WaitingForImages { get; init; }
+    internal int Backdrops { get; init; }
+    internal int Logos { get; init; }
+    internal int ArtworkSent { get; init; }
+    internal int ImprovementsDone { get; init; }
+    internal int Recognizing { get; init; }
+    internal int RecognitionDeferred { get; init; }
+    internal int? RecognitionCalls { get; init; }
+    internal int? ArtworkCalls { get; init; }
+    internal int ModelLeft => WaitingForImages + Backdrops + Logos;
+    internal bool Busy => Connected && (Pending > RecognitionDeferred || ArtworkPending > 0 || Improvements > 0);
     internal int Missed => Total - Pending - Updated - Ambiguous - Skipped;
 }
 
@@ -26,14 +40,20 @@ internal sealed partial class MetadataStore
             WITH providers AS (
                 SELECT provider, remaining, allowance, reset_utc, problem, resume_utc FROM metadata_connections
                 WHERE enabled AND provider IN ('tmdb','poiskkino','unofficial')
+            ), model AS (
+                SELECT llm_recognition, llm_artwork, llm_art_problem, problem, resume_utc,
+                    (requests < allowance OR reset_utc <= $now) AS budget
+                FROM metadata_connections WHERE provider = 'llm' AND enabled
             ), assistance AS (
                 SELECT j.title_id {{AssistanceDue}}
                   AND EXISTS (SELECT 1 FROM providers WHERE provider = 'tmdb' AND (problem IS NULL OR resume_utc <= $now))
-                  AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_recognition
-                    AND (problem IS NULL OR resume_utc <= $now) AND (requests < allowance OR reset_utc <= $now))
+                  AND EXISTS (SELECT 1 FROM model WHERE llm_recognition)
             ), work AS (
-                SELECT r.state, r.title_id, r.state <> 'Queued' AND i.active IS NOT 1 AS skipped,
-                    (r.state = 'Searching' AND r.title_id IN (SELECT title_id FROM assistance)) OR
+                SELECT r.state, r.title_id, r.recognition_calls, r.artwork_calls,
+                    r.state <> 'Queued' AND i.active IS NOT 1 AS skipped,
+                    (r.state = 'Searching' AND r.title_id IN (SELECT title_id FROM assistance)) AS needs_model,
+                    EXISTS (SELECT 1 FROM metadata_jobs j WHERE j.title_id = r.title_id AND j.manual
+                        AND j.status = 'Running' AND j.llm_outcome = 'Sent') AS recognizing,
                     r.state = 'Queued' OR (i.active IS 1 AND EXISTS (
                         SELECT 1 FROM metadata_jobs j WHERE j.title_id = r.title_id AND j.manual
                         AND (j.provider IN (SELECT provider FROM providers) OR (j.provider = 'wikidata'
@@ -47,35 +67,62 @@ internal sealed partial class MetadataStore
                 FROM artwork_jobs a JOIN work w USING(title_id)
                 WHERE w.state = 'Matched' AND NOT w.skipped AND a.manual_utc IS NOT NULL
                 GROUP BY a.title_id
+            ), progress AS (
+                SELECT w.*, a.first_pass, a.retry_utc,
+                    CASE WHEN NOT w.skipped AND w.state = 'Matched' AND (j.improve_manual OR w.artwork_calls IS NULL)
+                        THEN j.improve_stage END AS stage
+                FROM work w LEFT JOIN artwork a USING(title_id)
+                    LEFT JOIN artwork_jobs j ON j.title_id = w.title_id AND j.season = -1
             )
-            SELECT COUNT(*), COUNT(*) FILTER (WHERE pending),
-                COUNT(*) FILTER (WHERE NOT pending AND NOT skipped AND state = 'Matched'),
-                COUNT(*) FILTER (WHERE NOT pending AND NOT skipped AND state <> 'Matched' AND EXISTS (
-                    SELECT 1 FROM metadata_jobs j WHERE j.title_id = work.title_id AND j.kind = 'Title'
+            SELECT COUNT(*), COUNT(*) FILTER (WHERE pending OR needs_model),
+                COUNT(*) FILTER (WHERE NOT pending AND NOT needs_model AND NOT skipped AND state = 'Matched'),
+                COUNT(*) FILTER (WHERE NOT pending AND NOT needs_model AND NOT skipped AND state <> 'Matched' AND EXISTS (
+                    SELECT 1 FROM metadata_jobs j WHERE j.title_id = progress.title_id AND j.kind = 'Title'
                         AND j.reason IN ('Ambiguous','Conflict'))),
                 COUNT(*) FILTER (WHERE skipped),
-                (SELECT COUNT(*) FROM artwork WHERE first_pass), (SELECT MIN(retry_utc) FROM artwork),
+                COUNT(*) FILTER (WHERE first_pass), MIN(retry_utc),
                 EXISTS (SELECT 1 FROM providers),
                 EXISTS (SELECT 1 FROM providers WHERE (provider <> 'tmdb' AND remaining * 10 <= allowance AND reset_utc > $now)
                     OR (problem IN ('Daily','Limit','Rate','Total') AND (resume_utc IS NULL OR resume_utc > $now))),
                 EXISTS (SELECT 1 FROM metadata_jobs WHERE manual AND status = 'Retry') OR
                 EXISTS (SELECT 1 FROM providers WHERE problem IS NOT NULL AND (resume_utc IS NULL OR resume_utc > $now)),
-                (SELECT COUNT(*) FROM artwork_jobs a JOIN work w USING(title_id)
-                    WHERE w.state = 'Matched' AND NOT w.skipped AND a.season = -1 AND
-                    (a.improve_stage IN ('BackdropSent','LogoSent') OR
-                     (a.improve_stage IN ('Backdrop','Logo') AND EXISTS (
-                        SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork
-                          AND llm_art_problem IS NULL AND (problem IS NULL OR problem IN ('InvalidRequest','InvalidResponse')
-                            OR resume_utc <= $now) AND (requests < allowance OR reset_utc <= $now))))),
-                (SELECT COUNT(*) FROM artwork_jobs a JOIN work w USING(title_id)
-                    WHERE w.state = 'Matched' AND NOT w.skipped AND a.improve_stage = 'Error')
-            FROM work
+                COUNT(*) FILTER (WHERE stage IN ('BackdropSent','LogoSent') OR
+                    (stage IN ('Backdrop','Logo') AND EXISTS (
+                        SELECT 1 FROM model WHERE llm_artwork AND budget AND llm_art_problem IS NULL
+                          AND (problem IS NULL OR problem IN ('InvalidRequest','InvalidResponse') OR resume_utc <= $now)))),
+                COUNT(*) FILTER (WHERE stage = 'Error'),
+                COUNT(*) FILTER (WHERE NOT skipped AND (pending OR needs_model OR first_pass OR retry_utc IS NOT NULL
+                    OR stage IN ('Waiting','Backdrop','BackdropSent','Logo','LogoSent'))) AS remaining_titles,
+                COUNT(*) FILTER (WHERE first_pass OR retry_utc IS NOT NULL) AS images_left,
+                COUNT(*) FILTER (WHERE stage = 'Waiting') AS waiting_for_images,
+                COUNT(*) FILTER (WHERE stage IN ('Backdrop','BackdropSent')) AS backdrops,
+                COUNT(*) FILTER (WHERE stage IN ('Logo','LogoSent')) AS logos,
+                COUNT(*) FILTER (WHERE stage IN ('BackdropSent','LogoSent')) AS sent,
+                COUNT(*) FILTER (WHERE stage = 'Done') AS improved,
+                COUNT(*) FILTER (WHERE recognizing) AS recognizing,
+                COUNT(*) FILTER (WHERE needs_model AND NOT EXISTS (
+                    SELECT 1 FROM model WHERE budget AND (problem IS NULL OR resume_utc <= $now))) AS deferred,
+                SUM(recognition_calls) AS recognition_calls, SUM(artwork_calls) AS artwork_calls
+            FROM progress
             """, ("$now", DateTime.UtcNow.Ticks), ("$provider", TmdbLookup.Source), ("$rules", RulesVersion));
         using var row = command.ExecuteReader();
         row.Read();
         return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2), row.GetInt32(3), row.GetInt32(4),
             row.GetInt32(5), row.IsDBNull(6) ? null : new DateTime(row.GetInt64(6), DateTimeKind.Utc),
-            row.GetBoolean(7), row.GetBoolean(8), row.GetBoolean(9), row.GetInt32(10), row.GetInt32(11));
+            row.GetBoolean(7), row.GetBoolean(8), row.GetBoolean(9), row.GetInt32(10), row.GetInt32(11))
+        {
+            Remaining = row.GetInt32(row.GetOrdinal("remaining_titles")),
+            ImagesLeft = row.GetInt32(row.GetOrdinal("images_left")),
+            WaitingForImages = row.GetInt32(row.GetOrdinal("waiting_for_images")),
+            Backdrops = row.GetInt32(row.GetOrdinal("backdrops")),
+            Logos = row.GetInt32(row.GetOrdinal("logos")),
+            ArtworkSent = row.GetInt32(row.GetOrdinal("sent")),
+            ImprovementsDone = row.GetInt32(row.GetOrdinal("improved")),
+            Recognizing = row.GetInt32(row.GetOrdinal("recognizing")),
+            RecognitionDeferred = row.GetInt32(row.GetOrdinal("deferred")),
+            RecognitionCalls = row["recognition_calls"] is long recognition ? (int)recognition : null,
+            ArtworkCalls = row["artwork_calls"] is long artwork ? (int)artwork : null
+        };
     }
 
     internal bool RequestRefresh()
@@ -91,8 +138,8 @@ internal sealed partial class MetadataStore
         // остаётся в Reconcile, без dirty и временного скрытия готовых данных.
         Prepare(command, """
             DELETE FROM metadata_refresh;
-            INSERT INTO metadata_refresh(title_id)
-            SELECT candidate.id FROM titles candidate WHERE EXISTS (SELECT 1
+            INSERT INTO metadata_refresh(title_id, recognition_calls, artwork_calls)
+            SELECT candidate.id, 0, 0 FROM titles candidate WHERE EXISTS (SELECT 1
 
             """ + Eligible + ")");
         command.ExecuteNonQuery();
@@ -134,7 +181,7 @@ internal sealed partial class MetadataStore
         MarkArtwork(command, title, -1, now);
         Execute(command, """
             DELETE FROM artwork_picks WHERE title_id = $id AND role = 'Draft';
-            UPDATE artwork_jobs SET improve_stage = CASE WHEN EXISTS (
+            UPDATE artwork_jobs SET improve_manual = 1, improve_stage = CASE WHEN EXISTS (
                 SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork)
                 THEN 'Waiting' END WHERE title_id = $id AND season = -1
             """, ("$id", title));

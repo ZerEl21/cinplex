@@ -5,6 +5,10 @@
     var progress = Model.Progress;
     var busy = Model.Sources.Any(s => s.Status?.Busy != false);
     var issues = Model.Sources.Count(s => s.Status?.State is ScanState.Unavailable or ScanState.Failed or ScanState.Partial);
+    var llm = Model.Llm;
+    var calls = progress.RecognitionCalls + progress.ArtworkCalls;
+    var improving = progress.ModelLeft > 0 || progress.ImprovementErrors > 0 || progress.ImprovementsDone > 0;
+    var paused = progress.Remaining > 0 && !progress.Busy;
     var last = Model.Sources.Max(s => s.Status?.CheckedUtc);
 }
 <div class="refresh-options" data-refresh-busy="@(busy ? "true" : "false")">
@@ -22,10 +26,10 @@
                     <svg aria-hidden="true"><use href="#folder"/></svg>Найти новые файлы
                 </button>
             </form>
-            <p>Если видео не появилось после загрузки, сервер проверит все папки и распознает новые и изменённые файлы.</p>
-            @if (Model.UsesLlm)
+            <p>Сервер проверит папки и распознает новые и изменённые файлы.</p>
+            @if (llm.Recognition)
             {
-                <p>При обоих способах обновления нераспознанные фильмы и сериалы могут снова потребовать запросов к языковой модели.</p>
+                <p>При обоих способах обновления модель может повторно проверить спорные названия.</p>
             }
             @if (busy)
             {
@@ -46,12 +50,16 @@
                     <svg aria-hidden="true"><use href="#posters"/></svg>Обновить названия и постеры
                 </button>
             </form>
-            <p>Если файл уже есть в «Видео», а название или постер не нашлись, повторите поиск по всей медиатеке. Это расходует лимиты сервисов.</p>
-            @if (Model.ImprovesArtwork)
+            @if (!progress.Busy)
             {
-                <p>После обычного подбора модель заново оценит фоны и логотипы. До двух платных запросов на произведение.</p>
+                <p>Повторный поиск по всей медиатеке расходует лимиты сервисов.</p>
+                @if (llm.Artwork)
+                {
+                    <p>Выбор фонов и логотипов займёт до двух платных запросов на произведение.</p>
+                }
             }
-            <div class="scan-info metadata-progress" role="status" data-refresh-busy="@(progress.Busy ? "true" : "false")">
+            <div class="metadata-progress" role="status" data-refresh-busy="@(progress.Busy ? "true" : "false")"
+                 data-refresh-paused="@(paused && progress.Connected ? "true" : "false")">
                 @if (!progress.Connected)
                 {
                     <a asp-page="/Providers">Подключить сервис метаданных</a>
@@ -62,44 +70,115 @@
                 }
                 else if (progress.Total > 0)
                 {
-                    <span>@(progress.Pending > 0 ? "Обновляем карточки" : "Проверка карточек завершена")</span>
-                    <span>Обработано @(progress.Total - progress.Pending) из @progress.Total</span>
-                    <span>Обновлено @progress.Updated</span>
-                    @if (progress.Ambiguous > 0)
+                    <div class="refresh-head">
+                        <strong>@(progress.Remaining == 0 ? "Обновление завершено" :
+                            paused ? "Обновление отложено" : "Обновляем метаданные")</strong>
+                        <span>@(progress.Remaining == 0 ? $"Обработано {progress.Total} из {progress.Total}" :
+                            $"Осталось {progress.Remaining} из {progress.Total}")</span>
+                    </div>
+                    <progress max="@progress.Total" value="@(progress.Total - progress.Remaining)"
+                              aria-label="Завершено карточек"></progress>
+                    <div class="refresh-step">
+                        <span>Названия и сезоны</span>
+                        <strong>@(progress.Pending > 0 ? $"Осталось {progress.Pending}" : "Готово")</strong>
+                    </div>
+                    @if (progress.Recognizing > 0)
                     {
-                        <span>Неоднозначных совпадений @progress.Ambiguous</span>
+                        <div class="refresh-detail">Модель уточняет название</div>
                     }
-                    @if (progress.Missed > 0)
+                    <div class="refresh-detail">
+                        <span>Обновлено @progress.Updated</span>
+                        @if (progress.Ambiguous > 0)
+                        {
+                            <span>Неоднозначных совпадений @progress.Ambiguous</span>
+                        }
+                        @if (progress.Missed > 0)
+                        {
+                            <span>Без совпадения @progress.Missed</span>
+                        }
+                        @if (progress.Skipped > 0)
+                        {
+                            <span>Пропущено после изменения каталога @progress.Skipped</span>
+                        }
+                    </div>
+                    @if (progress.ImagesLeft > 0 || progress.Pending > 0 || progress.Updated > 0)
                     {
-                        <span>Без совпадения @progress.Missed</span>
+                        <div class="refresh-step">
+                            <span>Загрузка изображений</span>
+                            <strong>@(progress.ImagesLeft > 0 ? $"Осталось {progress.ImagesLeft}" :
+                                progress.Pending > 0 ? "Ждём карточки" : "Готово")</strong>
+                        </div>
                     }
-                    @if (progress.Skipped > 0)
+                    @if (improving || llm.Artwork && progress.Pending > 0)
                     {
-                        <span>Пропущено после изменения каталога @progress.Skipped</span>
+                        <div class="refresh-step">
+                            <span>Фоны и логотипы · модель</span>
+                            <strong>@(progress.ModelLeft > 0 ? $"Осталось {progress.ModelLeft}" :
+                                progress.Pending > 0 ? "Ждём карточки" : progress.ImprovementErrors > 0 ? "С ошибками" : "Готово")</strong>
+                        </div>
+                        @if (progress.ModelLeft > 0)
+                        {
+                            <div class="refresh-detail">
+                                @if (progress.WaitingForImages > 0)
+                                {
+                                    <span>Ждут изображений @progress.WaitingForImages</span>
+                                }
+                                @if (progress.Backdrops > 0)
+                                {
+                                    <span>Выбор фона @progress.Backdrops</span>
+                                }
+                                @if (progress.Logos > 0)
+                                {
+                                    <span>Выбор логотипа @progress.Logos</span>
+                                }
+                            </div>
+                        }
                     }
-                    @if (progress.ArtworkPending > 0)
+                    @if (calls.HasValue && (calls > 0 || improving || llm.Enabled))
                     {
-                        <span>Проверяем изображения, осталось карточек @progress.ArtworkPending</span>
+                        <div class="refresh-step refresh-calls">
+                            <span>Запросы к модели за обновление</span>
+                            <strong>@calls</strong>
+                        </div>
+                        <div class="refresh-detail">
+                            <span>Распознавание @progress.RecognitionCalls</span>
+                            <span>Оформление @progress.ArtworkCalls</span>
+                            @if (progress.ArtworkSent > 0)
+                            {
+                                <span>Ожидаем ответ · @progress.ArtworkSent</span>
+                            }
+                        </div>
+                    }
+                    @if (progress.RecognitionDeferred > 0 || progress.Backdrops + progress.Logos > progress.ArtworkSent)
+                    {
+                        @if (llm.Requests >= llm.Limit)
+                        {
+                            <p>Лимит модели исчерпан (@llm.Requests из @llm.Limit). Продолжим после @llm.Reset.ToLocalTime().ToString("dd.MM в HH:mm").</p>
+                        }
+                        else if (llm.Resume is { } resume)
+                        {
+                            <p>Модель временно недоступна. Следующая попытка @resume.ToLocalTime().ToString("dd.MM в HH:mm").</p>
+                        }
+                        else if (progress.RecognitionDeferred > 0 || progress.Improvements < progress.Backdrops + progress.Logos)
+                        {
+                            <p>Запросы отложены. Проверьте подключение языковой модели в настройках метаданных.</p>
+                        }
                     }
                     @if (progress.ArtworkRetryUtc is { } retry)
                     {
-                        <span>@(retry > DateTime.UtcNow
+                        <p>@(retry > DateTime.UtcNow
                             ? $"Повторная проверка изображений в фоне с {retry.ToLocalTime():dd.MM HH:mm:ss}"
-                            : "Повторно проверяем изображения в фоне")</span>
-                    }
-                    @if (progress.Improvements > 0)
-                    {
-                        <span>Модель выбирает фоны и логотипы, осталось карточек @progress.Improvements</span>
+                            : "Повторно проверяем изображения в фоне")</p>
                     }
                     @if (progress.ImprovementErrors > 0)
                     {
-                        <span>Сохранили прежнее оформление из-за ошибки модели · @progress.ImprovementErrors</span>
+                        <p>Карточек с ошибкой подбора · @progress.ImprovementErrors. Сохранили прежнее оформление.</p>
                     }
-                    @if (progress.Pending > 0 && progress.Limited)
+                    @if (progress.Pending > progress.RecognitionDeferred && progress.Limited)
                     {
                         <span>Часть запросов ждёт восстановления квоты</span>
                     }
-                    else if (progress.Pending > 0 && progress.Retry)
+                    else if (progress.Pending > progress.RecognitionDeferred && progress.Retry)
                     {
                         <span>Часть запросов отложена, проверьте подключения</span>
                     }

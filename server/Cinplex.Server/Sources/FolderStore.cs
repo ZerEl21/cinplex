@@ -206,6 +206,9 @@ public sealed class FolderStore
         AddColumn("metadata_connections", "llm_artwork", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("metadata_connections", "llm_effort", "TEXT NOT NULL DEFAULT 'xhigh'");
         AddColumn("metadata_connections", "llm_art_problem", "TEXT");
+        AddColumn("metadata_connections", "llm_art_revision", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("metadata_refresh", "recognition_calls", "INTEGER");
+        AddColumn("metadata_refresh", "artwork_calls", "INTEGER");
         AddColumn("metadata_jobs", "candidates", "TEXT");
         AddColumn("metadata_jobs", "match_issue", "TEXT");
         AddColumn("metadata_jobs", "lookup_version", "INTEGER NOT NULL DEFAULT 1");
@@ -215,6 +218,7 @@ public sealed class FolderStore
         AddColumn("metadata_jobs", "llm_outcome", "TEXT");
         AddColumn("artwork_jobs", "manual_utc", "INTEGER");
         AddColumn("artwork_jobs", "improve_stage", "TEXT");
+        AddColumn("artwork_jobs", "improve_manual", "INTEGER NOT NULL DEFAULT 0");
         command.CommandText = """
             CREATE INDEX IF NOT EXISTS artwork_improve ON artwork_jobs(improve_stage, title_id)
                 WHERE improve_stage IN ('Backdrop', 'Logo');

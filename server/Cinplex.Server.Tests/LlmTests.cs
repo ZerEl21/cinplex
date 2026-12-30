@@ -89,7 +89,7 @@ public sealed partial class TmdbTests
         {
             Assert.IsNull(clients.Tmdb.SaveSettings(Key, Api, Images));
             Assert.IsNull(clients.Llm.SaveSettings(ModelKey, Root, "test-model", chat ? "chat" : "responses", limit, web));
-            Assert.IsTrue(clients.Llm.Toggle(true));
+            Assert.IsTrue(clients.Llm.SetTask("recognition", true));
         }
     }
 
@@ -128,17 +128,23 @@ public sealed partial class TmdbTests
             Assert.Contains("Поиск в интернете", html);
             Assert.Contains("Помогать распознавать фильмы и сериалы", html);
             Assert.Contains("Улучшать выбор фонов и логотипов", html);
-            Assert.Contains("Уровень рассуждений для фонов", html);
-            var tasks = Regex.Matches(html, """<input type="checkbox" name="([^"]+)"[^>]*>""");
-            CollectionAssert.AreEqual(new[] { "recognition", "artwork" }, tasks.Select(t => t.Groups[1].Value).ToArray());
-            Assert.Contains("checked", tasks[0].Value);
-            Assert.DoesNotContain("checked", tasks[1].Value);
+            Assert.Contains("Уровень рассуждений для фонов и логотипов", html);
+            Assert.Contains("На распознавание фильмов и сериалов эта настройка не влияет", html);
+            Assert.Contains("""value="xhigh" selected""", html);
+            var tasks = Regex.Matches(html, """<button[^>]*role="switch"[^>]*>""");
+            Assert.HasCount(2, tasks);
+            foreach (Match toggle in tasks)
+            {
+                Assert.Contains("aria-checked=\"false\"", toggle.Value);
+                Assert.Contains("disabled", toggle.Value);
+                Assert.DoesNotContain("data-confirm", toggle.Value);
+            }
             Assert.Contains("gpt-6-luna", html);
             Assert.Contains("value=\"100\"", html);
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
             var settings = app.Services.GetRequiredService<MovieConnections>().Llm;
             Assert.IsNull(settings.Revision);
-            async Task<string> Post(string action, string? key = null, string address = Root, bool recognize = true, bool improve = false)
+            async Task<string> Post(string action, string? key = null, string address = Root, string effort = "xhigh")
             {
                 var form = new Dictionary<string, string>
                 {
@@ -150,9 +156,7 @@ public sealed partial class TmdbTests
                     ["limit"] = "2",
                     ["web"] = "true",
                     ["model"] = "some-model",
-                    ["effort"] = improve ? "medium" : "xhigh",
-                    ["recognition"] = recognize.ToString(),
-                    ["artwork"] = improve.ToString()
+                    ["effort"] = effort
                 };
                 if (key != null)
                     form.Add("key", key);
@@ -163,11 +167,25 @@ public sealed partial class TmdbTests
                     Assert.DoesNotContain(ModelKey, text);
                 return text;
             }
-            Assert.Contains("Распознавание выключено", await Post("save", ModelKey));
+            var saved = await Post("save", ModelKey);
+            Assert.Contains("Обе задачи выключены", saved);
+            var block = Regex.Match(saved, """id="provider-llm".*?</details>""", RegexOptions.Singleline).Value;
+            Assert.Contains("recognition-on", block);
+            Assert.DoesNotContain("value=\"enable\"", block);
             Assert.IsNull(settings.Revision);
             Assert.AreEqual(!chat, settings.Info.Web);
             Assert.AreEqual(ModelKey, await Post("show"));
-            Assert.Contains("введите ключ заново", await Post("save", address: "https://elsewhere.example.org/v1"));
+            await Post("recognition-on");
+            await Post("artwork-on");
+            const string other = "https://elsewhere.example.org/v1/";
+            await Post("save", address: other);
+            Assert.AreEqual(other, settings.Info.Address);
+            Assert.IsFalse(settings.Info.Enabled);
+            Assert.AreEqual(ModelKey, await Post("show"));
+            await Post("save", "replacement", other);
+            Assert.AreEqual(other, settings.Info.Address);
+            Assert.AreEqual("replacement", await Post("show"));
+            await Post("save", ModelKey);
             Assert.Contains("HTTPS", await Post("save", ModelKey, "http://example.org/v1"));
             Assert.IsEmpty(api.Calls);
             Assert.Contains("Проверка пройдена", await Post("check"));
@@ -192,25 +210,31 @@ public sealed partial class TmdbTests
                 Assert.IsFalse(body.GetProperty("store").GetBoolean());
                 Assert.IsTrue(body.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean());
             }
-            Assert.Contains("Распознавание включено", await Post("enable"));
+            Assert.Contains("Распознавание включено", await Post("recognition-on"));
             Assert.AreEqual(1, settings.Info.Requests);
             Assert.IsTrue(settings.Info.Enabled);
             Assert.AreEqual(0L, index.Sql($"SELECT count(*) FROM metadata_connections WHERE instr(CAST(secret AS TEXT),'{ModelKey}') > 0 OR instr(CAST(secret AS TEXT),'{Root}') > 0"));
-            await Post("disable");
-            Assert.IsNull(settings.Revision);
-            Assert.IsTrue(settings.Info.Saved);
+            var recognitionRevision = settings.Revision;
+            await Post("artwork-on");
             Assert.IsTrue(settings.Info.Recognition);
-            Assert.IsFalse(settings.Info.Artwork);
-            Assert.AreEqual("xhigh", settings.Info.Effort);
-            await Post("save", recognize: false, improve: true);
-            Assert.IsNull(settings.ArtworkRevision);
-            await Post("enable");
+            Assert.IsTrue(settings.Info.Artwork);
+            Assert.AreEqual(recognitionRevision, settings.Revision);
+            var artRevision = settings.ArtworkRevision;
+            await Post("recognition-off");
+            Assert.AreEqual(artRevision, settings.ArtworkRevision);
             Assert.IsNull(settings.Revision);
+            Assert.IsTrue(settings.ArtworkAvailable);
+            await Post("artwork-off");
+            Assert.IsFalse(settings.Info.Enabled);
+            Assert.IsTrue(settings.Info.Saved);
+            Assert.IsNull(settings.ArtworkRevision);
+            await Post("artwork-on");
+            await Post("save", effort: "medium");
             Assert.IsNotNull(settings.ArtworkRevision);
             Assert.IsFalse(settings.Available);
             Assert.IsTrue(settings.ArtworkAvailable);
             Assert.AreEqual(1, settings.Info.Requests);
-            await Post("disable");
+            Assert.HasCount(1, api.Calls);
         }
         finally { await app.StopAsync(); }
 
@@ -226,7 +250,7 @@ public sealed partial class TmdbTests
         Assert.IsNull(await reopened.Llm.CheckAsync(default));
         Assert.AreEqual(Problem.Daily, await reopened.Llm.CheckAsync(default));
         Assert.HasCount(2, api.Calls);
-        Assert.IsTrue(reopened.Llm.Toggle(false, true));
+        reopened.Llm.Remove();
         Assert.IsNull(reopened.Llm.ReadKeyForPanel());
     }
 
@@ -321,8 +345,8 @@ public sealed partial class TmdbTests
         var result = await clients.Tmdb.AssistAsync(job.Request, clients.Llm, default);
         if (mode == "expired")
         {
-            clients.Llm.Toggle(false);
-            clients.Llm.Toggle(true);
+            clients.Llm.SetTask("recognition", false);
+            clients.Llm.SetTask("recognition", true);
         }
         if (mode == "changed")
             Assert.IsTrue(store.RequestRefresh());
@@ -423,7 +447,7 @@ public sealed partial class TmdbTests
         using var clients = api.Build(index.Store);
         ModelApi.Connect(clients);
         if (mode == "disabled")
-            clients.Llm.Toggle(false);
+            clients.Llm.SetTask("recognition", false);
         if (mode == "backup")
             Assert.IsNull(clients.Backup.SaveSettings(Key, null, null));
         var store = new MetadataStore(index.Store, Tm, clients);
@@ -442,7 +466,7 @@ public sealed partial class TmdbTests
         {
             Assert.IsNotNull(job);
             if (mode == "reserved")
-                clients.Llm.Toggle(false);
+                clients.Llm.SetTask("recognition", false);
             var answer = await clients.Tmdb.AssistAsync(job.Request, clients.Llm, default);
             Assert.IsInstanceOfType<LlmSkipped>(answer);
         }
@@ -525,10 +549,14 @@ public sealed partial class TmdbTests
             api.Override = cancel => release.Task.WaitAsync(cancel);
             await Post("RefreshMetadata");
             await Until(() => api.Calls.Count >= 4);
-            Assert.IsTrue(store.Progress() is { Busy: true, Pending: 1 });
+            Assert.IsTrue(store.Progress() is { Busy: true, Pending: 1, Remaining: 1, Recognizing: 1, RecognitionCalls: 1 });
+            var status = WebUtility.HtmlDecode(await client.GetStringAsync("/refresh"));
+            Assert.Contains("Модель уточняет название", status);
+            Assert.Contains("Распознавание 1", status);
+            Assert.Contains("Осталось 1 из 1", status);
             release.SetResult(Json(Envelope(Unknown, false)));
             await WaitFor(4);
-            Assert.IsTrue(store.Progress() is { Busy: false, Missed: 1 });
+            Assert.IsTrue(store.Progress() is { Busy: false, Missed: 1, Remaining: 0, RecognitionCalls: 1, ArtworkCalls: 0 });
             Assert.HasCount(4, api.Calls);
         }
         finally { await app.StopAsync(); }

@@ -47,7 +47,9 @@ public sealed partial class TmdbTests
                 UPDATE artwork_jobs SET manual_utc = {DateTime.UtcNow.Ticks}, failures = 1, next_utc = {retry.Ticks};
                 """);
             var deferred = WebUtility.HtmlDecode(await client.GetStringAsync("/refresh"));
-            Assert.Contains("Обработано 1 из 1", deferred);
+            Assert.Contains("Осталось 1 из 1", deferred);
+            Assert.Contains("Обновление отложено", deferred);
+            Assert.DoesNotContain("Обновление завершено", deferred);
             Assert.Contains("Обновлено 1", deferred);
             Assert.Contains($"Повторная проверка изображений в фоне с {retry.ToLocalTime():dd.MM HH:mm:ss}", deferred);
             Assert.DoesNotContain("проверьте подключения", deferred);
@@ -63,6 +65,41 @@ public sealed partial class TmdbTests
             Assert.DoesNotContain("Повторная проверка изображений", skipped);
         }
         finally { await app.StopAsync(); }
+    }
+
+    [TestMethod]
+    public async Task RefreshProgressCountsCardsOnceAndRetainsDeferredModelWork()
+    {
+        using var index = new Index();
+        foreach (var name in new[] { "Маяк", "Туман", "Озеро", "Свет", "Город", "Дом", "Поезд" })
+            index.Add(1, name + ".2019.mkv");
+        index.Scan(1);
+        var api = new Fixture();
+        using var clients = api.Build(index.Store);
+        Assert.IsNull(await clients.Tmdb.CheckAsync(Key, default));
+        var store = new MetadataStore(index.Store, Tm, clients);
+        store.Reconcile(default);
+        Assert.IsTrue(store.RequestRefresh());
+        index.Sql("""
+            UPDATE metadata_refresh SET state = 'Matched';
+            INSERT INTO artwork_jobs(title_id, manual_utc, improve_stage, improve_manual)
+            SELECT title_id, CASE WHEN n > 4 THEN 1 END,
+                CASE WHEN n <= 2 THEN 'Done' WHEN n = 3 THEN 'LogoSent'
+                     WHEN n = 4 THEN 'Backdrop' ELSE 'Waiting' END, 1
+            FROM (SELECT title_id, row_number() OVER (ORDER BY title_id) AS n FROM metadata_refresh);
+            INSERT INTO artwork_jobs(title_id, season, manual_utc)
+                SELECT MAX(title_id), 1, 1 FROM metadata_refresh;
+            INSERT INTO metadata_connections(provider, revision, enabled, allowance, remaining, reset_utc,
+                llm_artwork, requests) VALUES ('llm', 1, 1, 100, 0, 3155378975999999999, 1, 100);
+            """);
+        Assert.IsTrue(store.Progress() is { Total: 7, Pending: 0, Updated: 7, ImagesLeft: 3,
+            WaitingForImages: 3, Backdrops: 1, Logos: 1, ArtworkSent: 1, Remaining: 5, Busy: true });
+        index.Sql("""
+            UPDATE artwork_jobs SET manual_utc = NULL, improve_stage = CASE WHEN season = -1 THEN 'Logo' END;
+            """);
+        Assert.IsTrue(store.Progress() is { ImagesLeft: 0, Logos: 7, Improvements: 0, Remaining: 7, Busy: false });
+        index.Sql("UPDATE metadata_connections SET reset_utc = 0 WHERE provider = 'llm'");
+        Assert.IsTrue(store.Progress() is { Remaining: 7, Busy: true, Improvements: 7 });
     }
 
     [TestMethod]
