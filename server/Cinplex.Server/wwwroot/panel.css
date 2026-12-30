@@ -41,14 +41,14 @@ svg {
 .brand { gap: 12px; }
 .brand span { color: #c5c1d7; font-weight: 500; font-size: 15px; }
 .back svg { width: 15px; height: 15px; }
-.refresh-link {
+.refresh-link, #refresh-metadata {
     color: #201636;
     background: #d3bfff;
     padding: 11px 17px;
     font-weight: 600;
     gap: 8px;
 }
-.refresh-link:hover { color: #130f20; background: #e4d8ff; }
+.refresh-link:hover, #refresh-metadata:enabled:hover { color: #130f20; background: #e4d8ff; }
 .state::before {
     content: "";
     display: inline-block;
@@ -465,8 +465,7 @@ dialog::backdrop { background: #060512b8; backdrop-filter: blur(5px); }
 .refresh-options > div, .refresh-options > a { margin-top: 20px; }
 .refresh-options > div + div { border-top: 1px solid var(--line); padding-top: 20px; }
 .refresh-options button { min-height: 42px; height: auto; padding: 10px 18px; font-size: 15px; }
-#refresh-metadata { color: #e0d1ff; background: #493967; }
-#refresh-metadata:hover:enabled { background: #5b4881; }
+#refresh-metadata:disabled { color: var(--subtle); background: #ffffff19; }
 .refresh-options p { font-size: 14px; }
 .refresh-options a:not(.primary) { justify-content: flex-start; padding: 6px 0; color: var(--accent); }
 .refresh-options .scan-info { margin-top: 10px; }

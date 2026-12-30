@@ -164,6 +164,17 @@ internal sealed partial class TmdbImages(FolderStore folders, HttpMessageHandler
         await sending.WaitAsync(token);
         try
         {
+            await downloads.WaitAsync(token);
+            try { return await CheckImageAsync(replacement, token); }
+            finally { downloads.Release(); }
+        }
+        finally { sending.Release(); }
+    }
+
+    private async Task<Problem?> CheckImageAsync(string? replacement, CancellationToken token)
+    {
+        try
+        {
             var stored = Read();
             var root = TmdbRoutes.Parse(replacement ?? (stored.Address == null ? TmdbRoutes.Images : MovieProvider.Unprotect(stored.Address)), true);
             if (root == null)
@@ -210,13 +221,12 @@ internal sealed partial class TmdbImages(FolderStore folders, HttpMessageHandler
         {
             return Problem.InvalidResponse;
         }
-        finally { sending.Release(); }
     }
 
     public void Dispose()
     {
         http.Dispose();
         sending.Dispose();
-        starting.Dispose();
+        downloads.Dispose();
     }
 }

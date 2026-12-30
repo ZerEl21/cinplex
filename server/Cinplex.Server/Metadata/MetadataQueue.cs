@@ -68,7 +68,7 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
         CancellationTokenSource? cancellation = null;
         Task<MetadataResult>? response = null;
         Task<Problem?>? quota = null;
-        var artwork = movies == null || !loadArtwork ? null : new ArtworkWorker(folders, movies, changed);
+        var artwork = movies == null || !loadArtwork ? null : new ArtworkWorker(folders, movies, changed, () => Notify(null));
         var improvements = artwork == null ? null :
             new ArtworkSelectionWorker(folders, movies!, artwork, changed, () => Notify(null));
         if (improvements != null)

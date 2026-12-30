@@ -22,7 +22,7 @@ internal sealed class MovieConnections : IDisposable
         Primary = Create(MovieLookup.PK);
         Backup = Create(MovieLookup.KU);
         Tmdb = Create(TmdbLookup.Source);
-        Images = new(folders, handler?.Invoke(TmdbImages.Source)) { Interval = interval ?? TimeSpan.FromSeconds(1) };
+        Images = new(folders, handler?.Invoke(TmdbImages.Source));
         Providers = [Tmdb, Primary, Backup];
         Translations = new(folders, handler?.Invoke(TranslationLookup.Source), clock ?? TimeProvider.System,
             () => Providers.Any(p => p.Revision.HasValue));

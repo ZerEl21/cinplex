@@ -3,49 +3,54 @@ using Microsoft.Data.Sqlite;
 
 namespace Cinplex.Server.Metadata;
 
-// Одна последовательная линия графики внутри MetadataQueue. Сеть и декодер
-// не занимают транзакции. Незавершённое задание остаётся готовым к подбору.
-internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies, Action changed)
+// Разные произведения обрабатываются независимо. Для одного произведения
+// сохраняем порядок поставщиков и проверяем варианты одной роли по очереди.
+internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies, Action changed, Action? wake = null)
 {
     private readonly MetadataStore store = new(folders, "", movies);
-    private Task? running;
-    private CancellationTokenSource? cancellation;
-    private ArtworkJob? current;
+    private sealed record Work(ArtworkJob Job, CancellationTokenSource Cancellation, Task Task);
+    private readonly List<Work> running = [];
     private DateTime cleanup;
 
     internal void Tick(DateTime now, long opened, CancellationToken token)
     {
-        if (running != null)
+        foreach (var item in running.ToArray())
         {
-            if (!running.IsCompleted)
+            if (item.Task.IsCompleted)
             {
-                if (!store.ArtworkCurrent(current!, now))
-                    cancellation!.Cancel();
-                return;
+                running.Remove(item);
+                item.Cancellation.Dispose();
             }
-            cancellation!.Dispose();
-            running = null;
+            else if (!store.ArtworkCurrent(item.Job, now))
+                item.Cancellation.Cancel();
         }
         if (folders.Artwork.TakePruneRequest() || cleanup <= now)
         {
             folders.Artwork.Prune(folders);
             cleanup = now.AddMinutes(5);
         }
-        if (movies.Providers.Any(p => p.Revision.HasValue) && store.TakeArtwork(now, opened) is { } job)
+        if (!movies.Providers.Any(p => p.Revision.HasValue))
+            return;
+        while (running.Count < TmdbImages.MaxDownloads && !token.IsCancellationRequested &&
+            store.TakeArtwork(now, opened, busy: running.Select(w => w.Job.Title).ToArray()) is { } job)
         {
-            current = job;
-            cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-            running = RunAsync(job, cancellation.Token);
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var task = Task.Run(() => RunAsync(job, cancellation.Token));
+            running.Add(new(job, cancellation, task));
+            if (wake != null)
+                _ = task.ContinueWith(_ => wake(), CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }
 
     internal async Task StopAsync()
     {
-        if (running == null)
-            return;
-        cancellation!.Cancel();
-        await running;
-        cancellation.Dispose();
+        foreach (var item in running)
+            item.Cancellation.Cancel();
+        await Task.WhenAll(running.Select(item => item.Task));
+        foreach (var item in running)
+            item.Cancellation.Dispose();
+        running.Clear();
     }
 
     private async Task RunAsync(ArtworkJob job, CancellationToken token)
@@ -123,8 +128,10 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                     refreshed.Add(gallery);
                 if (client != movies.Backup && gallery.Candidates.Any(c => c.Role == ArtworkRole.Backdrop))
                     backdrops.Add(gallery);
+                var independent = new List<(IEnumerable<ArtworkCandidate> Candidates, ArtworkChoice? Previous)>();
                 foreach (var group in gallery.Candidates.Where(c => c.Role != ArtworkRole.Backdrop)
-                    .GroupBy(c => (c.Role, c.Episode)))
+                    .GroupBy(c => (c.Role, c.Episode))
+                    .OrderByDescending(g => g.Key.Role is ArtworkRole.Poster or ArtworkRole.Season))
                 {
                     token.ThrowIfCancellationRequested();
                     var previous = fresh.SingleOrDefault(c => c.Role == group.Key.Role && c.Episode == group.Key.Episode);
@@ -133,9 +140,29 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                     if (previous != null && previous.Provider != client.Name &&
                         !CanImprove(client, previous, group.First()))
                         continue;
-                    if (!await ApplyAsync(gallery, group, previous))
-                        return;
+                    independent.Add((group, previous));
                 }
+                // Сначала начинаем загрузку постера, чтобы мгновенный отказ
+                // логотипа на том же хосте не успел поставить его на паузу.
+                // Остальные запросы идут параллельно, без ожидания всего набора.
+                var results = new Outcome[independent.Count];
+                var nextRole = -1;
+                async Task LoadRolesAsync()
+                {
+                    for (int i; (i = Interlocked.Increment(ref nextRole)) < independent.Count;)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var item = independent[i];
+                        results[i] = await SelectAsync(job, gallery, item.Candidates, item.Previous, downloaded, token);
+                        if (results[i].Stale)
+                            return;
+                    }
+                }
+                var count = Math.Min(independent.Count, TmdbImages.MaxDownloads);
+                await Task.WhenAll(Enumerable.Range(0, count).Select(_ => LoadRolesAsync()));
+                foreach (var outcome in results)
+                    if (!Apply(outcome))
+                        return;
             }
 
             // Сначала композиция ПоискКино. До отказа не загружаем конкурирующий
@@ -152,7 +179,7 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                     break;
                 var candidates = gallery.Candidates.Where(c => c.Role == ArtworkRole.Backdrop &&
                     (c.Width == 0 || c.Height == 0 || c.Estimate > 0));
-                if (!await ApplyAsync(gallery, candidates, previous))
+                if (!Apply(await SelectAsync(job, gallery, candidates, previous, downloaded, token)))
                     return;
             }
 
@@ -195,16 +222,13 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
         }
         catch (SqliteException) { } // Срок не сдвинут, очередь повторит задание.
 
-        async Task<bool> ApplyAsync(ArtworkGallery gallery, IEnumerable<ArtworkCandidate> candidates, ArtworkChoice? previous)
+        bool Apply(Outcome outcome)
         {
-            token.ThrowIfCancellationRequested();
-            var outcome = await SelectAsync(job, gallery, candidates, previous, downloaded, token);
             failed |= outcome.Retry;
             if (outcome.Choice is { } choice)
             {
                 fresh.RemoveAll(c => c.Role == choice.Role && c.Episode == choice.Episode);
                 fresh.Add(choice);
-                changed();
             }
             return !outcome.Stale;
         }
@@ -244,8 +268,9 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                 var hash = ArtworkChoice.HashUrl(url);
                 if (previous?.Hash == hash)
                     return default;
-                if (!downloaded.Add(hash) && candidate.Role != ArtworkRole.Still)
-                    continue;
+                lock (downloaded)
+                    if (!downloaded.Add(hash) && candidate.Role != ArtworkRole.Still)
+                        continue;
                 var tooLarge = false;
                 var file = await movies.Images.DownloadAsync(url, candidate,
                     job.Settings.GetValueOrDefault(TmdbImages.Source), token, () => retry = true, () => tooLarge = true);
@@ -275,15 +300,19 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                 if (previous != null && previous.Score >= score &&
                     (candidate.Role != ArtworkRole.Backdrop || previous.Provider == gallery.Provider))
                     return default;
-                token.ThrowIfCancellationRequested();
-                if (!folders.Artwork.Write(image, file.Bytes))
-                    return new(Retry: true);
                 var refresh = gallery.Provider == TmdbLookup.Source || url.StartsWith(TmdbRoutes.Images, StringComparison.Ordinal)
                     ? Earlier(until, now.AddDays(150)) : until;
                 var choice = new ArtworkChoice(candidate.Role, candidate.Episode, gallery.Provider, score,
                     image.Key, hash, refresh, until, candidate.Language);
-                if (!store.PublishArtwork(job, choice, image, gallery, candidate, now))
-                    return new(Stale: true);
+                lock (folders.Artwork.Publication)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!folders.Artwork.Write(image, file.Bytes))
+                        return new(Retry: true);
+                    if (!store.PublishArtwork(job, choice, image, gallery, candidate, DateTime.UtcNow))
+                        return new(Stale: true);
+                }
+                changed();
                 return new(choice);
             }
         }

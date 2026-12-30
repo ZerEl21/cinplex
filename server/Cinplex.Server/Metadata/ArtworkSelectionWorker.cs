@@ -16,7 +16,6 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
     }
     private readonly List<Work> running = [];
     private readonly SemaphoreSlim requests = new(4);
-    private readonly SemaphoreSlim images = new(4); // Пятое место оставляем штатной загрузке.
     private readonly SemaphoreSlim render = new(2);
 
     internal void Tick(DateTime now, long opened, CancellationToken token)
@@ -57,7 +56,6 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
         foreach (var work in running)
             work.Cancellation.Dispose();
         requests.Dispose();
-        images.Dispose();
         render.Dispose();
     }
 
@@ -104,11 +102,13 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
             }
 
             var limit = logo ? 6 : 14;
-            var options = new List<(ArtworkOption File, byte[] Preview)>();
-            var originals = new HashSet<string>();
-            var layouts = new HashSet<string>();
             var selected = job.Choices.FirstOrDefault(c => c.Role == (logo ? ArtworkRole.Logo : ArtworkRole.Backdrop));
-            var queue = new Queue<ArtworkSource>(ArtworkCandidates.Order(galleries, logo, selected).Take(limit * 2));
+            var sources = ArtworkCandidates.Order(galleries, logo, selected).Take(limit * 2).ToArray();
+            var options = new Dictionary<string, (int Rank, ArtworkOption File, byte[] Preview)>();
+            var layouts = new Dictionary<string, string>();
+            var pending = new List<Task<(int Rank, ArtworkOption? File, bool Failed)>>();
+            using var loading = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var next = 0;
             Bitmap? scene = null;
             try
             {
@@ -119,31 +119,54 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
                     try { scene = ArtworkPreviewRenderer.Scene(bytes); }
                     finally { render.Release(); }
                 }
-                while (queue.Count > 0 && options.Count < limit)
+                // Освободившееся место сразу занимает следующий кандидат.
+                // Для готовой подборки не докачиваем лишние оригиналы.
+                Fill();
+                while (pending.Count > 0)
                 {
                     token.ThrowIfCancellationRequested();
                     if (!movies.Llm.ArtworkAvailable)
                         return;
-                    var count = Math.Min(4, Math.Min(queue.Count, limit - options.Count));
-                    var batch = Enumerable.Range(0, count).Select(_ => Download(queue.Dequeue())).ToArray();
-                    foreach (var file in (await Task.WhenAll(batch)).OfType<ArtworkOption>())
+                    var completed = await Task.WhenAny(pending);
+                    pending.Remove(completed);
+                    var (rank, file, failed) = await completed;
+                    unavailable |= failed;
+                    if (file != null)
                     {
-                        if (!originals.Add(file.Image.Key))
-                            continue;
-                        await render.WaitAsync(token);
-                        byte[] preview;
-                        try
+                        if (!layouts.TryGetValue(file.Image.Key, out var layout))
                         {
-                            preview = scene == null ? ArtworkPreviewRenderer.Backdrop(file.Bytes) :
-                                ArtworkPreviewRenderer.Logo(scene, file.Bytes, year, series);
+                            Fill(reserved: 1);
+                            await render.WaitAsync(token);
+                            byte[] preview;
+                            try
+                            {
+                                preview = scene == null ? ArtworkPreviewRenderer.Backdrop(file.Bytes) :
+                                    ArtworkPreviewRenderer.Logo(scene, file.Bytes, year, series);
+                            }
+                            finally { render.Release(); }
+                            layout = ArtworkCandidates.Hash(preview);
+                            layouts.Add(file.Image.Key, layout);
+                            options.TryAdd(layout, (rank, file, preview));
                         }
-                        finally { render.Release(); }
-                        if (layouts.Add(ArtworkCandidates.Hash(preview)))
-                            options.Add((file, preview));
+                        // Если одинаковые макеты пришли из разных источников,
+                        // оставляем приоритетный оригинал независимо от скорости сети.
+                        var previous = options[layout];
+                        if (rank < previous.Rank)
+                            options[layout] = (rank, file, previous.Preview);
                     }
+                    Fill();
                 }
             }
-            finally { scene?.Dispose(); }
+            finally
+            {
+                scene?.Dispose();
+                if (pending.Count != 0)
+                {
+                    loading.Cancel();
+                    Task drain = Task.WhenAll(pending);
+                    await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+            }
 
             token.ThrowIfCancellationRequested();
             if (options.Count == 0)
@@ -153,7 +176,8 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
                 return;
             }
             var random = new Random(unchecked((int)job.Title));
-            var ordered = options.OrderBy(_ => random.Next()).ToArray();
+            var originalOrder = options.Values.OrderBy(x => x.Rank);
+            var ordered = originalOrder.OrderBy(_ => random.Next()).ToArray();
             var protocol = new LlmArtworkProtocol(title, series, year, logo, ordered.Select(x => x.Preview).ToArray());
             await requests.WaitAsync(token);
             ArtworkAnswer result;
@@ -179,15 +203,19 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
                 changed();
             }
 
-            async Task<ArtworkOption?> Download(ArtworkSource source)
+            void Fill(int reserved = 0)
             {
-                await images.WaitAsync(token);
-                try
-                {
-                    return await ArtworkCandidates.ObtainAsync(source, job, folders.Artwork, movies,
-                        token, () => unavailable = true);
-                }
-                finally { images.Release(); }
+                while (next < sources.Length && pending.Count < TmdbImages.MaxDownloads &&
+                    options.Count + pending.Count + reserved < limit)
+                    pending.Add(Download(next++));
+            }
+
+            async Task<(int, ArtworkOption?, bool)> Download(int rank)
+            {
+                var failed = false;
+                var file = await ArtworkCandidates.ObtainAsync(sources[rank], job, folders.Artwork, movies,
+                    loading.Token, () => failed = true);
+                return (rank, file, failed);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

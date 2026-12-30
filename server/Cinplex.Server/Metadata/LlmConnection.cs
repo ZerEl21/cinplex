@@ -99,8 +99,8 @@ internal sealed class LlmConnection : IDisposable
         }
     }
 
-    // Смена адреса сохраняет ключ. Новый получатель увидит его только
-    // при проверке или явном включении задачи.
+    // Задачи переключаются отдельно. Смена подключения отменяет устаревшие
+    // ответы, но сохраняет выбор задач и общий расход за сутки.
     internal string? SaveSettings(string? key, string? address, string? model, string? protocol, int limit, bool web = false,
         string effort = "xhigh")
     {
@@ -130,14 +130,13 @@ internal sealed class LlmConnection : IDisposable
                     return "Введите API-ключ без пробелов.";
                 var data = new Settings(protocol, root.AbsoluteUri, model, key, web && protocol == "responses");
                 var secret = MovieProvider.Protect(JsonSerializer.Serialize(data));
-                var sameAddress = previous?.Address == data.Address;
-                var changed = previous == null || !sameAddress || previous.Key != data.Key || previous.Model != model || previous.Protocol != protocol;
+                var changed = previous == null || previous.Address != data.Address || previous.Key != data.Key ||
+                    previous.Model != model || previous.Protocol != protocol;
                 Write(current with
                 {
                     Revision = current.Revision + (changed || previous?.Web != data.Web ? 1 : 0),
                     ArtRevision = current.ArtRevision + (changed || current.Effort != effort ? 1 : 0),
                     Secret = secret, Limit = limit, Effort = effort,
-                    Recognition = sameAddress && current.Recognition, Artwork = sameAddress && current.Artwork,
                     Problem = changed ? null : current.Problem, Resume = changed ? null : current.Resume,
                     ArtworkProblem = changed || current.Effort != effort ? null : current.ArtworkProblem
                 });

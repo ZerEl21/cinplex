@@ -40,7 +40,8 @@
            placeholder="@LlmConnection.DefaultAddress" autocomplete="off" spellcheck="false">
 </div>
 <p class="llm-notice">Укажите HTTPS-адрес с версией API. Cinplex добавит /responses или /chat/completions.
-    При смене адреса ключ сохраняется, обе задачи выключаются. При проверке или включении новый сервис получит ключ.</p>
+    Смена адреса не меняет положение переключателей. Если оставить поле ключа пустым,
+    новый сервис получит сохранённый ключ при следующем запросе.</p>
 <div class="heading"><label for="llm-model">Модель</label></div>
 <div class="path">
     <input type="text" required name="model" id="llm-model" maxlength="128" value="@settings.Model"

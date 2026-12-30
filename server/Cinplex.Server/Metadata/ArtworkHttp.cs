@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 
@@ -7,10 +8,13 @@ internal sealed record ArtworkDownload(byte[] Bytes, ArtworkImage Image, DateTim
 
 internal sealed partial class TmdbImages
 {
-    internal TimeSpan Interval { get; init; }
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> paused = new();
-    private readonly SemaphoreSlim starting = new(1, 1);
-    private DateTime next;
+    internal const int MaxDownloads = 8;
+    private readonly SemaphoreSlim downloads = new(MaxDownloads, MaxDownloads);
+    private readonly ConcurrentDictionary<string, DateTime> paused = new();
+
+    // Поздний ответ соседней загрузки не должен сократить паузу из Retry-After.
+    private void Pause(string host, DateTime until) =>
+        paused.AddOrUpdate(host, until, (_, previous) => previous > until ? previous : until);
 
     private bool ReserveDownload(string host, DateTime now)
     {
@@ -46,6 +50,16 @@ internal sealed partial class TmdbImages
     internal async Task<ArtworkDownload?> DownloadAsync(string url, ArtworkCandidate candidate,
         long revision, CancellationToken token, Action? retry = null, Action? tooLarge = null)
     {
+        await downloads.WaitAsync(token);
+        try { return await DownloadCoreAsync(url, candidate, revision, token, retry, tooLarge); }
+        finally { downloads.Release(); }
+    }
+
+    // Цепочка разрешённых перенаправлений занимает одно место. Повторный
+    // захват здесь заблокировал бы восемь одновременных перенаправлений.
+    private async Task<ArtworkDownload?> DownloadCoreAsync(string url, ArtworkCandidate candidate,
+        long revision, CancellationToken token, Action? retry, Action? tooLarge)
+    {
         if (ArtworkLinks.Public(url) == null)
             return null;
         var uri = new Uri(url);
@@ -61,20 +75,12 @@ internal sealed partial class TmdbImages
             }
             for (int hop = 0; hop <= 1; hop++)
             {
-                await starting.WaitAsync(token);
-                try
+                token.ThrowIfCancellationRequested();
+                if (!ReserveDownload(host, DateTime.UtcNow))
                 {
-                    var delay = next - DateTime.UtcNow;
-                    if (delay > TimeSpan.Zero)
-                        await Task.Delay(delay, token);
-                    if (!ReserveDownload(host, DateTime.UtcNow))
-                    {
-                        retry?.Invoke();
-                        return null;
-                    }
-                    next = DateTime.UtcNow + Interval;
+                    retry?.Invoke();
+                    return null;
                 }
-                finally { starting.Release(); }
                 using var response = await http.GetAsync(uri, token);
                 if (url.StartsWith("https://kinopoiskapiunofficial.tech/", StringComparison.Ordinal) &&
                     response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found &&
@@ -86,7 +92,7 @@ internal sealed partial class TmdbImages
                     {
                         // Разрешён только конечный публичный адрес Яндекса.
                         foreach (var version in ArtworkLinks.Versions(uri.OriginalString))
-                            if (await DownloadAsync(version, candidate, revision, token, retry) is { } imageFile)
+                            if (await DownloadCoreAsync(version, candidate, revision, token, retry, tooLarge) is { } imageFile)
                                 return imageFile;
                         return null;
                     }
@@ -101,7 +107,7 @@ internal sealed partial class TmdbImages
                         var after = response.Headers.RetryAfter;
                         var until = after?.Date?.UtcDateTime ?? (after?.Delta is { } span && span < DateTime.MaxValue - now ?
                             now.Add(span) : now.AddMinutes(2));
-                        paused[host] = until > now ? until : now.AddMinutes(2);
+                        Pause(host, until > now ? until : now.AddMinutes(2));
                     }
                     return null;
                 }
@@ -120,7 +126,7 @@ internal sealed partial class TmdbImages
                 tooLarge?.Invoke();
             else
             {
-                paused[host] = DateTime.UtcNow.AddMinutes(2);
+                Pause(host, DateTime.UtcNow.AddMinutes(2));
                 retry?.Invoke();
             }
         }

@@ -244,15 +244,18 @@ public sealed partial class ArtworkTests
         internal string? ImagePolicy;
         internal Action? BeforeImage;
         internal HttpMessageHandler? Model;
+        internal HttpMessageHandler? Images;
         internal readonly string Poster = Cdn + "cover.jpg";
         private static HttpResponseMessage Json(object body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
 
         internal MovieConnections Build(Index index) => new(index.Store, name =>
+            name == TmdbImages.Source && Images != null ? Images :
             name == LlmConnection.Source && Model != null ? Model : new Handler(request =>
         {
             var url = request.RequestUri!.AbsoluteUri;
             var path = request.RequestUri.PathAndQuery;
-            Calls.Add(name + path);
+            lock (Calls)
+                Calls.Add(name + path);
             if (name == TmdbImages.Source)
             {
                 Leaked |= request.Headers.Contains("X-API-KEY") || request.Headers.Authorization != null;
@@ -1190,9 +1193,15 @@ public sealed partial class ArtworkTests
         Assert.IsTrue(store.ArtworkCurrent(job, DateTime.UtcNow));
         index.Sql("INSERT INTO metadata_connections(provider, revision, enabled, allowance, remaining, reset_utc) VALUES ('tmdb-images',1,0,0,0,0)");
         Assert.IsFalse(store.FinishArtwork(job, DateTime.UtcNow, DateTime.UtcNow.AddDays(1), false));
-        api.BeforeImage = () => index.Store.SetEnabled(1, false);
+        var invalidated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.BeforeImage = () =>
+        {
+            index.Store.SetEnabled(1, false);
+            invalidated.TrySetResult();
+        };
         var worker = new ArtworkWorker(index.Store, clients, () => { });
         worker.Tick(DateTime.UtcNow.AddSeconds(2), 0, default);
+        await invalidated.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await worker.StopAsync();
         Assert.IsTrue(api.Calls.Any(c => c.StartsWith(TmdbImages.Source)));
         Assert.AreEqual(0L, index.Sql("SELECT count(*) FROM artwork_files"));
@@ -1418,8 +1427,7 @@ public sealed partial class ArtworkTests
                 prefix + "x1000" => ImageResponse(Picture(667, 1000)),
                 _ => new(HttpStatusCode.NotFound)
             };
-        }))
-        { Interval = TimeSpan.Zero };
+        }));
         var file = await cdn.DownloadAsync(start, new(ArtworkRole.Poster, start), 0, default);
         Assert.AreEqual(full ? 1200 : 667, file!.Image.Width);
         Assert.AreEqual(full ? 3 : 4, destinations.Count);

@@ -118,10 +118,10 @@ internal sealed partial class MetadataStore
         using var transaction = db.BeginTransaction(deferred: true);
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        var due = llm == null ? "j.next_utc <= $now" : """
-            j.season = -1 AND j.improve_stage IN ('Backdrop', 'Logo') AND j.next_utc > $now
-            AND j.title_id NOT IN (SELECT value FROM json_each($busy))
-            """;
+        var due = llm == null ? "j.next_utc <= $now" :
+            "j.season = -1 AND j.improve_stage IN ('Backdrop', 'Logo') AND j.next_utc > $now";
+        if (busy is { Length: > 0 })
+            due += " AND j.title_id NOT IN (SELECT value FROM json_each($busy))";
         Prepare(command, $$"""
             SELECT j.title_id, j.season, i.generation, j.revision, j.failures, j.selection_version, j.manual_utc,
                 j.improve_stage, (SELECT file_key FROM artwork_picks WHERE title_id = j.title_id AND role = 'Draft' AND expires_utc > $now)
@@ -140,8 +140,8 @@ internal sealed partial class MetadataStore
             ORDER BY {{(llm == null ? "" : "(j.improve_stage = 'Logo') DESC,")}}
                 (j.title_id = $opened) DESC, j.next_utc, j.season, j.title_id LIMIT 1
             """, ("$opened", opened), ("$rules", RulesVersion), ("$now", now.Ticks));
-        if (llm != null)
-            command.Parameters.AddWithValue("$busy", JsonSerializer.Serialize(busy ?? []));
+        if (busy is { Length: > 0 })
+            command.Parameters.AddWithValue("$busy", JsonSerializer.Serialize(busy));
         using var row = command.ExecuteReader();
         if (!row.Read())
             return null;
