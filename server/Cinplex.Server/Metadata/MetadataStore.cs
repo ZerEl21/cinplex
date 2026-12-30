@@ -607,6 +607,7 @@ internal sealed partial class MetadataStore
             DELETE FROM metadata_snapshots WHERE expires_utc <= $now;
             DELETE FROM artwork_files WHERE expires_utc <= $now;
             DELETE FROM artwork_picks WHERE expires_utc <= $now;
+            DELETE FROM artwork_selection_log WHERE expires_utc <= $now;
             DELETE FROM artwork_galleries WHERE expires_utc <= $now;
             """, ("$source", TmdbLookup.Source), ("$now", now.Ticks));
         return command.ExecuteNonQuery() > 0;

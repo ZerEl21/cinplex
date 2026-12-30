@@ -69,8 +69,12 @@ internal sealed partial class MetadataStore
                 GROUP BY a.title_id
             ), progress AS (
                 SELECT w.*, a.first_pass, a.retry_utc,
+                    CASE WHEN NOT w.skipped AND w.state = 'Matched' AND j.improve_manual
+                        AND j.improve_stage IN ('Backdrop','Logo') AND j.improve_retry_utc > $now
+                        THEN j.improve_retry_utc END AS selection_retry,
                     CASE WHEN NOT w.skipped AND w.state = 'Matched' AND (j.improve_manual OR w.artwork_calls IS NULL)
-                        THEN j.improve_stage END AS stage
+                        THEN CASE WHEN j.improve_stage IN ('Backdrop','Logo') AND j.improve_retry_utc > $now
+                            THEN 'Waiting' ELSE j.improve_stage END END AS stage
                 FROM work w LEFT JOIN artwork a USING(title_id)
                     LEFT JOIN artwork_jobs j ON j.title_id = w.title_id AND j.season = -1
             )
@@ -80,7 +84,7 @@ internal sealed partial class MetadataStore
                     SELECT 1 FROM metadata_jobs j WHERE j.title_id = progress.title_id AND j.kind = 'Title'
                         AND j.reason IN ('Ambiguous','Conflict'))),
                 COUNT(*) FILTER (WHERE skipped),
-                COUNT(*) FILTER (WHERE first_pass), MIN(retry_utc),
+                COUNT(*) FILTER (WHERE first_pass), MIN(COALESCE(MIN(retry_utc, selection_retry), retry_utc, selection_retry)),
                 EXISTS (SELECT 1 FROM providers),
                 EXISTS (SELECT 1 FROM providers WHERE (provider <> 'tmdb' AND remaining * 10 <= allowance AND reset_utc > $now)
                     OR (problem IN ('Daily','Limit','Rate','Total') AND (resume_utc IS NULL OR resume_utc > $now))),
@@ -93,7 +97,7 @@ internal sealed partial class MetadataStore
                 COUNT(*) FILTER (WHERE stage = 'Error'),
                 COUNT(*) FILTER (WHERE NOT skipped AND (pending OR needs_model OR first_pass OR retry_utc IS NOT NULL
                     OR stage IN ('Waiting','Backdrop','BackdropSent','Logo','LogoSent'))) AS remaining_titles,
-                COUNT(*) FILTER (WHERE first_pass OR retry_utc IS NOT NULL) AS images_left,
+                COUNT(*) FILTER (WHERE first_pass OR retry_utc IS NOT NULL OR selection_retry IS NOT NULL) AS images_left,
                 COUNT(*) FILTER (WHERE stage = 'Waiting') AS waiting_for_images,
                 COUNT(*) FILTER (WHERE stage IN ('Backdrop','BackdropSent')) AS backdrops,
                 COUNT(*) FILTER (WHERE stage IN ('Logo','LogoSent')) AS logos,
@@ -181,7 +185,8 @@ internal sealed partial class MetadataStore
         MarkArtwork(command, title, -1, now);
         Execute(command, """
             DELETE FROM artwork_picks WHERE title_id = $id AND role = 'Draft';
-            UPDATE artwork_jobs SET improve_manual = 1, improve_stage = CASE WHEN EXISTS (
+            UPDATE artwork_jobs SET improve_manual = 1, improve_retry_utc = NULL, improve_failures = 0,
+                improve_stage = CASE WHEN EXISTS (
                 SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork)
                 THEN 'Waiting' END WHERE title_id = $id AND season = -1
             """, ("$id", title));

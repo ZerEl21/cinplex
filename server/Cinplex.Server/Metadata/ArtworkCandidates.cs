@@ -59,7 +59,7 @@ internal static class ArtworkCandidates
         {
             var large = false;
             var file = await movies.Images.DownloadAsync(url, candidate, job.Settings.GetValueOrDefault(TmdbImages.Source),
-                token, unavailable, () => large = true);
+                token, unavailable, () => large = true, selection: job.LlmRevision != null);
             if (file != null)
             {
                 var until = file.Until < gallery.Until ? file.Until : gallery.Until;

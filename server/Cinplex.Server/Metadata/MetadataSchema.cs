@@ -211,6 +211,27 @@ internal static class MetadataSchema
         CREATE TABLE IF NOT EXISTS artwork_budget (
             host TEXT PRIMARY KEY, requests INTEGER NOT NULL, reset_utc INTEGER NOT NULL
         );
+        -- Короткая история входов для сверки повторных запросов.
+        -- Хеши не удерживают изображения в кеше.
+        CREATE TABLE IF NOT EXISTS artwork_selection_log (
+            id INTEGER PRIMARY KEY,
+            title_id INTEGER NOT NULL,
+            season INTEGER NOT NULL DEFAULT -1 CHECK(season = -1),
+            role TEXT NOT NULL,
+            started_utc INTEGER NOT NULL,
+            expires_utc INTEGER NOT NULL,
+            prompt TEXT NOT NULL,
+            model TEXT NOT NULL,
+            protocol TEXT NOT NULL,
+            effort TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            inputs TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            evaluation TEXT,
+            FOREIGN KEY (title_id, season) REFERENCES artwork_jobs(title_id, season) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS selection_history ON artwork_selection_log(title_id, role, id);
+        CREATE INDEX IF NOT EXISTS selection_expiry ON artwork_selection_log(expires_utc);
 
         CREATE TRIGGER IF NOT EXISTS artwork_unlinked AFTER DELETE ON metadata_links BEGIN
             DELETE FROM artwork_jobs WHERE title_id = OLD.title_id AND NOT EXISTS (

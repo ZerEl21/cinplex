@@ -101,9 +101,17 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
                     unavailable = true;
             }
 
+            if (unavailable)
+            {
+                if (store.DeferSelection(job))
+                    changed();
+                return;
+            }
+
             var limit = logo ? 6 : 14;
             var selected = job.Choices.FirstOrDefault(c => c.Role == (logo ? ArtworkRole.Logo : ArtworkRole.Backdrop));
-            var sources = ArtworkCandidates.Order(galleries, logo, selected).Take(limit * 2).ToArray();
+            var maxChecks = limit * 2;
+            var sources = ArtworkCandidates.Order(galleries, logo, selected).Take(maxChecks + 1).ToArray();
             var options = new Dictionary<string, (int Rank, ArtworkOption File, byte[] Preview)>();
             var layouts = new Dictionary<string, string>();
             var pending = new List<Task<(int Rank, ArtworkOption? File, bool Failed)>>();
@@ -130,7 +138,9 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
                     var completed = await Task.WhenAny(pending);
                     pending.Remove(completed);
                     var (rank, file, failed) = await completed;
-                    unavailable |= failed;
+                    // Дубль или заведомо непригодный файл можно заменить.
+                    // При обрыве неизвестно, вошёл бы кандидат в подборку.
+                    unavailable |= failed && file == null;
                     if (file != null)
                     {
                         if (!layouts.TryGetValue(file.Image.Key, out var layout))
@@ -169,25 +179,41 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
             }
 
             token.ThrowIfCancellationRequested();
-            if (options.Count == 0)
+            if (unavailable)
             {
-                if (store.SaveSelection(job, [], false, unavailable))
+                if (store.DeferSelection(job))
+                    changed();
+                return;
+            }
+            // Если достигли предела проверок, остаток галереи ещё неизвестен.
+            // Нельзя выдать такой результат за исчерпанную небольшую галерею.
+            var truncated = options.Count < limit && sources.Length > maxChecks;
+            if (truncated || options.Count == 0)
+            {
+                if (store.SaveSelection(job, [], false, truncated))
                     changed();
                 return;
             }
             var random = new Random(unchecked((int)job.Title));
             var originalOrder = options.Values.OrderBy(x => x.Rank);
             var ordered = originalOrder.OrderBy(_ => random.Next()).ToArray();
-            var protocol = new LlmArtworkProtocol(title, series, year, logo, ordered.Select(x => x.Preview).ToArray());
+            // Сверяем оригинал после удаления дублей и перемешивания. У прежнего
+            // победителя модели и у новой картинки по старому URL нет льготы.
+            var standard = logo || selected == null ? -1 : Array.FindIndex(ordered, x => x.File.Image.Key == selected.Key);
+            var protocol = new LlmArtworkProtocol(title, series, year, logo, ordered.Select(x => x.Preview).ToArray(), standard);
+            var inputs = ordered.Select((item, i) => new SelectionInput((logo ? "L" : "B") + (i + 1),
+                item.File.Gallery.Provider, item.File.Image.Width, item.File.Image.Height,
+                item.File.Image.Key, layouts[item.File.Image.Key], i == standard)).ToArray();
+            var until = ordered.Min(x => x.File.Until);
             await requests.WaitAsync(token);
             ArtworkAnswer result;
             try
             {
-                result = await movies.Llm.ChooseAsync(job.LlmRevision!.Value, protocol, c =>
+                result = await movies.Llm.ChooseAsync(job.LlmRevision!.Value, protocol, (c, request) =>
                 {
-                    if (ordered.Any(x => x.File.Until <= DateTime.UtcNow))
+                    if (until <= DateTime.UtcNow)
                         return false;
-                    sent = store.MarkSelectionSent(c, job);
+                    sent = store.MarkSelectionSent(c, job, request, inputs, until);
                     work.Sent = sent;
                     return sent;
                 }, token);
@@ -197,7 +223,7 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
             if (result.Problem == Problem.Changed)
                 return;
             var ranked = result.Ranking?.Select(index => ordered[index].File).ToArray() ?? [];
-            if (store.SaveSelection(job, ranked, sent, result.Problem != null))
+            if (store.SaveSelection(job, ranked, sent, result.Problem != null, result.Evaluation))
             {
                 sent = false;
                 changed();
@@ -205,7 +231,7 @@ internal sealed class ArtworkSelectionWorker(FolderStore folders, MovieConnectio
 
             void Fill(int reserved = 0)
             {
-                while (next < sources.Length && pending.Count < TmdbImages.MaxDownloads &&
+                while (!unavailable && next < sources.Length && next < maxChecks && pending.Count < TmdbImages.MaxDownloads &&
                     options.Count + pending.Count + reserved < limit)
                     pending.Add(Download(next++));
             }

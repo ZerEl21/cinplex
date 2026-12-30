@@ -11,7 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="../../.project/decisions/artwork/Designer-v4.txt;../../.project/decisions/artwork/Logo-v3.txt"
+    <EmbeddedResource Include="../../.project/decisions/artwork/Designer-v5.txt;../../.project/decisions/artwork/Logo-v3.txt"
                       LogicalName="Artwork.%(Filename)%(Extension)" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <InternalsVisibleTo Include="Cinplex.Server.Tests" />

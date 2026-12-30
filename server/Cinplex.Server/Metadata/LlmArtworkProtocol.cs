@@ -2,13 +2,16 @@ using System.Text.Json;
 
 namespace Cinplex.Server.Metadata;
 
-internal sealed record ArtworkAnswer(int[]? Ranking, Problem? Problem = null);
+internal sealed record ArtworkAnswer(int[]? Ranking, Problem? Problem = null, string? Evaluation = null);
 
-// Отдельный одношаговый запрос без истории распознавания, поиска и инструментов.
+internal sealed record SelectionRequest(string Model, string Protocol, string Effort, string BodyHash);
+
+// Классификация и рейтинг в одном запросе без истории распознавания, поиска и инструментов.
 // Порядок кодов соответствует уже перемешанному списку готовых макетов.
-internal sealed class LlmArtworkProtocol(string title, bool series, int? year, bool logo, byte[][] previews)
+internal sealed class LlmArtworkProtocol(string title, bool series, int? year, bool logo, byte[][] previews,
+    int standardBackdropIndex = -1)
 {
-    internal const string Designer = "Designer-v4";
+    internal const string Designer = "Designer-v5";
     internal const string Logo = "Logo-v3";
     private static readonly string DesignerText = Prompt(Designer);
     private static readonly string LogoText = Prompt(Logo);
@@ -49,7 +52,11 @@ internal sealed class LlmArtworkProtocol(string title, bool series, int? year, b
     {
         if (previews.Length < 1 || previews.Length > (logo ? 6 : 14))
             throw new ArgumentOutOfRangeException(nameof(previews));
+        if (standardBackdropIndex < -1 || standardBackdropIndex >= previews.Length || logo && standardBackdropIndex >= 0)
+            throw new ArgumentOutOfRangeException(nameof(standardBackdropIndex));
         var instructions = logo ? LogoText : DesignerText;
+        if (standardBackdropIndex >= 0)
+            instructions += $"\n\nСтандартный фон — {codes[standardBackdropIndex]}.";
         var schema = Schema();
         var content = new List<object>();
         void Text(string text) => content.Add(new { type = chat ? "text" : "input_text", text });
@@ -77,7 +84,11 @@ internal sealed class LlmArtworkProtocol(string title, bool series, int? year, b
         }
         return new
         {
-            model, reasoning = new { effort }, store = false, instructions, input = new[] { user },
+            model,
+            reasoning = new { effort },
+            store = false,
+            instructions,
+            input = new[] { user },
             max_output_tokens = 16384,
             text = new { format = new { type = "json_schema", name = logo ? "logos" : "backdrops", strict = true, schema } }
         };
@@ -147,7 +158,8 @@ internal sealed class LlmArtworkProtocol(string title, bool series, int? year, b
             if (eligible.Keys.Any(i => !frames.Contains(i)))
             {
                 foreach (var i in frames)
-                    eligible.Remove(i);
+                    if (i != standardBackdropIndex)
+                        eligible.Remove(i);
             }
             else if (!logo && places.Length > 1)
                 return invalid;
@@ -160,7 +172,9 @@ internal sealed class LlmArtworkProtocol(string title, bool series, int? year, b
                     return invalid;
                 ranking.Add(index);
             }
-            return new(ranking.ToArray());
+            // Сохраняем только прошедшие проверку reviews и ranking.
+            // Конверт сервиса, внутренние рассуждения и заголовки не нужны.
+            return new(ranking.ToArray(), Evaluation: answer.RootElement.GetRawText());
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {

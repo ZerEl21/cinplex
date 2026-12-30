@@ -19,6 +19,7 @@ internal sealed record ArtworkJob(long Title, int Season, long Generation, long 
     DateTime Until, string? SeasonSource, ExternalId? KpId, long? ManualUtc = null)
 {
     internal string? ImproveStage { get; init; }
+    internal int ImproveFailures { get; init; }
     internal long? LlmRevision { get; init; }
     internal string? Draft { get; init; }
     internal DuePick[] DuePicks { get; init; } = [];
@@ -119,12 +120,13 @@ internal sealed partial class MetadataStore
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         var due = llm == null ? "j.next_utc <= $now" :
-            "j.season = -1 AND j.improve_stage IN ('Backdrop', 'Logo') AND j.next_utc > $now";
+            "j.season = -1 AND j.improve_stage IN ('Backdrop', 'Logo') AND j.next_utc > $now AND COALESCE(j.improve_retry_utc, 0) <= $now";
         if (busy is { Length: > 0 })
             due += " AND j.title_id NOT IN (SELECT value FROM json_each($busy))";
         Prepare(command, $$"""
             SELECT j.title_id, j.season, i.generation, j.revision, j.failures, j.selection_version, j.manual_utc,
-                j.improve_stage, (SELECT file_key FROM artwork_picks WHERE title_id = j.title_id AND role = 'Draft' AND expires_utc > $now)
+                j.improve_stage, (SELECT file_key FROM artwork_picks WHERE title_id = j.title_id AND role = 'Draft' AND expires_utc > $now),
+                j.improve_failures
             FROM artwork_jobs j JOIN metadata_inputs i ON i.title_id = j.title_id
             WHERE i.active AND i.dirty = 0 AND i.rules_version = $rules AND {{due}}
               AND NOT EXISTS (SELECT 1 FROM metadata_refresh r WHERE r.title_id = j.title_id AND r.state = 'Queued')
@@ -154,6 +156,7 @@ internal sealed partial class MetadataStore
         long? manual = row.IsDBNull(6) ? null : row.GetInt64(6);
         var stage = row.IsDBNull(7) ? null : row.GetString(7);
         var draft = row.IsDBNull(8) ? null : row.GetString(8);
+        var improveFailures = row.GetInt32(9);
         row.Close();
         var links = movies!.Providers.Select(p => ReadLink(command, title, now, p.Name).Snapshot)
             .OfType<MetadataSnapshot>().ToArray();
@@ -224,7 +227,8 @@ internal sealed partial class MetadataStore
         var files = links[0].Kind == "Series" ? ReadFiles(command, title).Select(f => f.File).ToArray() : [];
         return new(title, season, generation, revision, failures, selectionVersion, links, galleries.ToArray(), choices,
             ArtworkSettings(command), files, bindings, source == null ? null : ReadSeries(command, title, source),
-            until, source, kp, manual) { ImproveStage = stage, LlmRevision = llm, Draft = draft, DuePicks = [.. duePicks] };
+            until, source, kp, manual) { ImproveStage = stage, ImproveFailures = improveFailures,
+                LlmRevision = llm, Draft = draft, DuePicks = [.. duePicks] };
     }
 
     internal bool ArtworkCurrent(ArtworkJob job, DateTime now, Action<SqliteCommand>? write = null)

@@ -63,12 +63,12 @@ internal static class TmdbRoutes
             RegexOptions.CultureInvariant) ? new Uri(root, path) : null;
     }
 
-    internal static SocketsHttpHandler Handler() => new()
+    internal static SocketsHttpHandler Handler(int connectSeconds = 5) => new()
     {
         AllowAutoRedirect = false,
         UseCookies = false,
         UseProxy = false,
-        ConnectTimeout = TimeSpan.FromSeconds(5),
+        ConnectTimeout = TimeSpan.FromSeconds(connectSeconds),
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         ConnectCallback = ConnectAsync
     };
@@ -113,11 +113,23 @@ internal sealed partial class TmdbImages(FolderStore folders, HttpMessageHandler
 {
     internal const string Source = "tmdb-images";
     private const string Sample = TmdbRoutes.Images + "t/p/original/tlm8UkiQsitc8rSuIAscQDCnP8d.jpg";
-    private readonly HttpClient http = new(handler ?? TmdbRoutes.Handler())
+    private readonly HttpClient http = new(handler ?? TmdbRoutes.Handler(connectSeconds: 30))
     {
         MaxResponseContentBufferSize = PosterExtractor.MaxBytes,
-        Timeout = TimeSpan.FromSeconds(25)
+        Timeout = TimeSpan.FromSeconds(70)
     };
+
+    // У оригиналов для сравнения тот же запас времени, что на стенде.
+    // Штатные загрузки и проверка подключения сохраняют предел 25 секунд.
+    private async Task<HttpResponseMessage> GetImageAsync(Uri uri, bool selection, CancellationToken token)
+    {
+        if (selection)
+            return await http.GetAsync(uri, token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(25));
+        return await http.GetAsync(uri, timeout.Token);
+    }
+
     private readonly SemaphoreSlim sending = new(1, 1);
 
     internal (string? Url, bool Saved) PanelAddress
@@ -179,7 +191,7 @@ internal sealed partial class TmdbImages(FolderStore folders, HttpMessageHandler
             var root = TmdbRoutes.Parse(replacement ?? (stored.Address == null ? TmdbRoutes.Images : MovieProvider.Unprotect(stored.Address)), true);
             if (root == null)
                 return Problem.Address;
-            using var response = await http.GetAsync(TmdbRoutes.Image(root, Sample)!, token);
+            using var response = await GetImageAsync(TmdbRoutes.Image(root, Sample)!, false, token);
             if (response.StatusCode != HttpStatusCode.OK)
                 return response.StatusCode switch
                 {

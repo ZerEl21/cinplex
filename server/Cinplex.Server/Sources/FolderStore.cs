@@ -219,6 +219,8 @@ public sealed class FolderStore
         AddColumn("artwork_jobs", "manual_utc", "INTEGER");
         AddColumn("artwork_jobs", "improve_stage", "TEXT");
         AddColumn("artwork_jobs", "improve_manual", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("artwork_jobs", "improve_retry_utc", "INTEGER");
+        AddColumn("artwork_jobs", "improve_failures", "INTEGER NOT NULL DEFAULT 0");
         command.CommandText = """
             CREATE INDEX IF NOT EXISTS artwork_improve ON artwork_jobs(improve_stage, title_id)
                 WHERE improve_stage IN ('Backdrop', 'Logo');

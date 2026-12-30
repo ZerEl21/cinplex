@@ -246,7 +246,11 @@ internal sealed class LlmConnection : IDisposable
         command.ExecuteNonQuery();
         if (!next.Artwork && state.Artwork)
         {
-            command.CommandText = "UPDATE artwork_jobs SET improve_stage = NULL WHERE improve_stage IS NOT NULL; DELETE FROM artwork_picks WHERE role = 'Draft'";
+            command.CommandText = """
+                UPDATE artwork_jobs SET improve_stage = NULL, improve_retry_utc = NULL, improve_failures = 0
+                WHERE improve_stage IS NOT NULL;
+                DELETE FROM artwork_picks WHERE role = 'Draft';
+                """;
             command.ExecuteNonQuery();
         }
         transaction.Commit();
@@ -299,7 +303,7 @@ internal sealed class LlmConnection : IDisposable
         var functions = attempt != null && turn + 1 < LlmProtocol.MaxTurns &&
             current.Requests + 1 < current.Limit && session.RemainingFunctions > 0;
         var web = attempt != null && !chat && settings.Web;
-        var result = await PostAsync(settings, session.Body(settings.Model, chat, functions, web), 45, token);
+        var result = await PostAsync(settings, JsonContent.Create(session.Body(settings.Model, chat, functions, web)), 45, token);
         var answer = result.Bytes != null ? session.Receive(result.Bytes, chat, functions, web) : new(Problem: result.Error);
         if (attempt == null && answer is { Problem: null, Action: not "unknown" })
             answer = new(Problem: Problem.InvalidResponse);
@@ -307,7 +311,7 @@ internal sealed class LlmConnection : IDisposable
     }
 
     internal async Task<ArtworkAnswer> ChooseAsync(long revision, LlmArtworkProtocol protocol,
-        Func<Microsoft.Data.Sqlite.SqliteCommand, bool> mark, CancellationToken token)
+        Func<Microsoft.Data.Sqlite.SqliteCommand, SelectionRequest, bool> mark, CancellationToken token)
     {
         State current;
         Settings settings;
@@ -319,13 +323,15 @@ internal sealed class LlmConnection : IDisposable
             settings = config;
         }
         var chat = settings.Protocol == "chat";
-        var body = protocol.Body(settings.Model, chat, current.Effort);
+        using var body = JsonContent.Create(protocol.Body(settings.Model, chat, current.Effort));
+        var request = new SelectionRequest(settings.Model, settings.Protocol, current.Effort,
+            ArtworkCandidates.Hash(await body.ReadAsByteArrayAsync(token)));
         lock (gate)
         {
             token.ThrowIfCancellationRequested();
             current = state.At(Now);
             if (current.ArtRevision != revision || !ArtworkAvailable ||
-                !Write(current with { Requests = current.Requests + 1 }, markArtwork: mark))
+                !Write(current with { Requests = current.Requests + 1 }, markArtwork: c => mark(c, request)))
                 return new(null, Problem.Changed);
         }
         var response = await PostAsync(settings, body, 220, token);
@@ -334,7 +340,7 @@ internal sealed class LlmConnection : IDisposable
     }
 
     private async Task<(byte[]? Bytes, Problem? Error, DateTime? Retry)> PostAsync(Settings settings,
-        object body, int seconds, CancellationToken token)
+        HttpContent body, int seconds, CancellationToken token)
     {
         DateTime? retry = null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -345,7 +351,7 @@ internal sealed class LlmConnection : IDisposable
             var uri = new Uri(new Uri(settings.Address), chat ? "chat/completions" : "responses");
             using var request = new HttpRequestMessage(HttpMethod.Post, uri)
             {
-                Content = JsonContent.Create(body)
+                Content = body
             };
             request.Headers.Authorization = new("Bearer", settings.Key);
             using var response = await http.SendAsync(request, timeout.Token);

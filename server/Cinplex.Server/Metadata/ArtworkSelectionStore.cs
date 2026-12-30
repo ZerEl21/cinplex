@@ -3,6 +3,9 @@ using System.Text.Json;
 
 namespace Cinplex.Server.Metadata;
 
+internal sealed record SelectionInput(string Code, string Provider, int Width, int Height, string Original, string Preview,
+    bool Standard = false);
+
 internal sealed partial class MetadataStore
 {
     internal bool RenewPick(ArtworkJob job, DuePick pick, ArtworkOption file) =>
@@ -16,7 +19,8 @@ internal sealed partial class MetadataStore
                     ("$id", job.Title), ("$role", pick.Role), ("$key", pick.Key));
             else
                 Execute(command, """
-                    UPDATE artwork_jobs SET improve_stage = 'Waiting', improve_manual = 0 WHERE title_id = $id AND season = -1
+                    UPDATE artwork_jobs SET improve_stage = 'Waiting', improve_manual = 0,
+                        improve_retry_utc = NULL, improve_failures = 0 WHERE title_id = $id AND season = -1
                         AND improve_stage = 'Done' AND EXISTS (
                             SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork)
                     """, ("$id", job.Title));
@@ -35,15 +39,30 @@ internal sealed partial class MetadataStore
             """, ("$id", title));
     }
 
+    // Повторяем только подготовку до отправки. Для логотипов сохраняем
+    // уже выбранный фон, чтобы повтор загрузки не дублировал платный вызов.
+    internal bool DeferSelection(ArtworkJob job)
+    {
+        if (job.ImproveFailures >= 2)
+            return SaveSelection(job, [], false, true);
+        var now = DateTime.UtcNow;
+        var retry = now.AddMinutes(job.ImproveFailures == 0 ? 2 : 10);
+        return ArtworkCurrent(job, now, command => Execute(command, """
+            UPDATE artwork_jobs SET improve_retry_utc = $retry, improve_failures = improve_failures + 1
+            WHERE title_id = $id AND season = -1 AND improve_stage = $stage AND improve_failures = $failures
+            """, ("$id", job.Title), ("$stage", job.ImproveStage), ("$retry", retry.Ticks), ("$failures", job.ImproveFailures)));
+    }
+
     // В той же транзакции, что списывает запрос. После прерывания Sent
     // не становится готовым заданием до следующего обновления метаданных.
-    internal bool MarkSelectionSent(SqliteCommand command, ArtworkJob job)
+    internal bool MarkSelectionSent(SqliteCommand command, ArtworkJob job, SelectionRequest request,
+        SelectionInput[] inputs, DateTime until)
     {
         var now = DateTime.UtcNow;
         if (!CheckArtwork(command, job, now, true))
             return false;
         Prepare(command, """
-            UPDATE artwork_jobs SET improve_stage = $stage || 'Sent'
+            UPDATE artwork_jobs SET improve_stage = $stage || 'Sent', improve_retry_utc = NULL, improve_failures = 0
             WHERE title_id = $id AND season = -1 AND improve_stage = $stage
                 AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm'
                     AND enabled AND llm_artwork AND llm_art_revision = $llm)
@@ -53,6 +72,23 @@ internal sealed partial class MetadataStore
             ("$draft", job.Draft), ("$now", now.Ticks));
         if (command.ExecuteNonQuery() != 1)
             return false;
+        // Запись до HTTP не подтверждает доставку. Только проверенный ответ
+        // с оценкой каждого кода подтверждает завершение запроса.
+        var expires = new[] { now.AddDays(7), until, job.Until }.Min();
+        Execute(command, """
+            INSERT INTO artwork_selection_log(title_id, role, started_utc, expires_utc, prompt, model, protocol, effort,
+                request_hash, inputs, outcome)
+            VALUES ($id, $role, $now, MIN($until, COALESCE((
+                SELECT expires_utc FROM artwork_picks WHERE title_id = $id AND role = 'Draft'
+            ), $until)), $prompt, $model, $protocol, $effort, $hash, $inputs, 'Pending');
+            DELETE FROM artwork_selection_log WHERE id IN (
+                SELECT id FROM artwork_selection_log WHERE title_id = $id AND role = $role
+                ORDER BY id DESC LIMIT -1 OFFSET 3
+            )
+            """, ("$id", job.Title), ("$role", job.ImproveStage), ("$now", now.Ticks), ("$until", expires.Ticks),
+            ("$prompt", job.ImproveStage == "Logo" ? LlmArtworkProtocol.Logo : LlmArtworkProtocol.Designer),
+            ("$model", request.Model), ("$protocol", request.Protocol), ("$effort", request.Effort),
+            ("$hash", request.BodyHash), ("$inputs", JsonSerializer.Serialize(inputs)));
         Execute(command, """
             UPDATE metadata_refresh SET artwork_calls = artwork_calls + 1
             WHERE title_id = $id AND state = 'Matched' AND EXISTS (
@@ -61,7 +97,7 @@ internal sealed partial class MetadataStore
         return true;
     }
 
-    internal bool SaveSelection(ArtworkJob job, ArtworkOption[] ranked, bool sent, bool failed)
+    internal bool SaveSelection(ArtworkJob job, ArtworkOption[] ranked, bool sent, bool failed, string? evaluation = null)
     {
         var logo = job.ImproveStage == "Logo";
         var winner = ranked.FirstOrDefault();
@@ -82,6 +118,13 @@ internal sealed partial class MetadataStore
                     ("$llm", job.LlmRevision));
                 if (command.ExecuteScalar() == null)
                     return;
+                if (sent)
+                    Execute(command, """
+                        UPDATE artwork_selection_log SET outcome = $outcome, evaluation = $evaluation
+                        WHERE id = (SELECT MAX(id) FROM artwork_selection_log WHERE title_id = $id AND role = $role)
+                          AND outcome = 'Pending'
+                        """, ("$id", job.Title), ("$role", job.ImproveStage), ("$outcome", evaluation == null ? "Error" : "Accepted"),
+                        ("$evaluation", evaluation));
                 if (logo && !failed)
                 {
                     Prepare(command, """
@@ -117,7 +160,8 @@ internal sealed partial class MetadataStore
                 }
                 var stage = failed ? "Error" : !logo && winner != null ? "Logo" : "Done";
                 Execute(command, """
-                    UPDATE artwork_jobs SET improve_stage = $stage, next_utc = MIN(next_utc, $refresh)
+                    UPDATE artwork_jobs SET improve_stage = $stage, next_utc = MIN(next_utc, $refresh),
+                        improve_retry_utc = NULL, improve_failures = 0
                     WHERE title_id = $id AND season = -1
                     """, ("$id", job.Title), ("$stage", stage), ("$refresh", winner?.Refresh.Ticks ?? DateTime.MaxValue.Ticks));
                 saved = true;

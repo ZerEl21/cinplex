@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Cinplex.Server.Metadata;
 using Index = Cinplex.Server.Tests.CatalogTests.Index;
@@ -129,6 +130,10 @@ public sealed partial class ArtworkTests
             var logo = i == 1;
             var instruction = chat ? body.GetProperty("messages")[0].GetProperty("content") : body.GetProperty("instructions");
             Assert.Contains(logo ? "отдельного сезона" : "Символ", instruction.GetString()!);
+            if (logo)
+                Assert.DoesNotContain("Стандартный фон —", instruction.GetString()!);
+            else
+                Assert.Contains("Стандартный фон — B1.", instruction.GetString()!);
             Assert.IsFalse(body.TryGetProperty("tools", out _));
             Assert.AreEqual(effort, (chat ? body.GetProperty("reasoning_effort") :
                 body.GetProperty("reasoning").GetProperty("effort")).GetString());
@@ -142,6 +147,25 @@ public sealed partial class ArtworkTests
             var url = (chat ? uri.GetProperty("url") : uri).GetString()!;
             Assert.StartsWith("data:image/jpeg;base64,", url);
             using var bytes = new MemoryStream(Convert.FromBase64String(url.Split(',')[1]));
+            var role = logo ? "Logo" : "Backdrop";
+            var logged = (string)index.Sql($"SELECT inputs FROM artwork_selection_log WHERE role='{role}' AND outcome='Accepted'")!;
+            var item = JsonSerializer.Deserialize<SelectionInput[]>(logged)!.Single();
+            Assert.AreEqual(logo ? "L1" : "B1", item.Code);
+            Assert.AreEqual(!logo, item.Standard);
+            Assert.AreEqual(logo ? "Logo-v3" : "Designer-v5",
+                index.Sql($"SELECT prompt FROM artwork_selection_log WHERE role='{role}'"));
+            Assert.AreEqual(ArtworkCandidates.Hash(bytes.ToArray()), item.Preview);
+            Assert.AreEqual(index.Sql($"SELECT file_key FROM artwork_picks WHERE role='{role}'"), item.Original);
+            Assert.AreEqual(ArtworkCandidates.Hash(Encoding.UTF8.GetBytes(body.GetRawText())),
+                index.Sql($"SELECT request_hash FROM artwork_selection_log WHERE role='{role}' AND effort='{effort}'"));
+            var evaluation = (string)index.Sql($"SELECT evaluation FROM artwork_selection_log WHERE role='{role}'")!;
+            var report = JsonSerializer.Deserialize<JsonElement>(evaluation);
+            var review = report.GetProperty("reviews").GetProperty(item.Code);
+            Assert.AreEqual("Подходит", review.GetProperty("fit").GetString());
+            Assert.AreEqual(logo ? "Заголовок" : "Портрет", review.GetProperty("note").GetString());
+            Assert.AreEqual(item.Code, report.GetProperty("ranking")[0].GetProperty("code").GetString());
+            Assert.AreEqual("Композиция", report.GetProperty("ranking")[0].GetProperty("reason").GetString());
+            Assert.AreEqual(2, report.EnumerateObject().Count());
             using var preview = new Bitmap(bytes);
             Assert.AreEqual(logo ? new Size(1280, 720) : new Size(800, 450), preview.Size);
         }
@@ -153,6 +177,165 @@ public sealed partial class ArtworkTests
         Assert.AreEqual(card.Backdrop, index.Movie.Title.Backdrop);
         Assert.IsTrue(again.Tmdb.Toggle(false, remove: true));
         Assert.AreEqual(0L, index.Sql("SELECT count(*) FROM artwork_picks"));
+        Assert.AreEqual(0L, index.Sql("SELECT count(*) FROM artwork_selection_log"));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SelectionDefersIncompleteSetAndResumesOnlyTheAffectedStage(bool logo)
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var designer = new Designer();
+        var normal = Picture(1920, 1080);
+        var alternative = logo ? Picture(700, 100, true) : Picture(2048, 1152);
+        var label = Picture(800, 75, true);
+        var extra = Cdn + (logo ? "extra.png" : "extra.jpg");
+        var available = false;
+        var fixture = new Fixture
+        {
+            Model = designer,
+            Images = new ImageHandler((url, _) =>
+            {
+                if (url == extra && !available)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.RequestTimeout));
+                var png = url.EndsWith(".png", StringComparison.Ordinal);
+                var bytes = url == extra ? alternative : png ? label : normal;
+                return Task.FromResult(ImageResponse(bytes, png ? "image/png" : "image/jpeg"));
+            })
+        };
+        using var clients = fixture.Build(index);
+        EnableArtwork(clients);
+        var store = await fixture.Prepare(index, clients, Tm);
+        var job = store.TakeArtwork(DateTime.UtcNow.AddSeconds(5))!;
+        var role = logo ? ArtworkRole.Logo : ArtworkRole.Backdrop;
+        var gallery = new List<ArtworkCandidate> { new(ArtworkRole.Backdrop, Cdn + "main.jpg") { Primary = true } };
+        if (logo)
+            gallery.Add(new(ArtworkRole.Logo, Cdn + "main.png", "ru") { Primary = false });
+        gallery.Add(new(role, extra) { Primary = false });
+        Assert.IsTrue(store.CacheGallery(job, new(Tm, "80", DateTime.UtcNow.AddMonths(6), [.. gallery]), DateTime.UtcNow));
+        await Run(index, clients);
+        index.Sql("""
+            INSERT INTO metadata_refresh(title_id, state, artwork_calls) SELECT id, 'Matched', 0 FROM titles;
+            UPDATE artwork_jobs SET improve_manual = 1;
+            """);
+        var before = index.Movie.Title.Backdrop;
+        await WaitForSelectionRetry(index, clients);
+        Assert.AreEqual(before, index.Movie.Title.Backdrop);
+        Assert.AreEqual(logo ? 1 : 0, clients.Llm.Info.Requests);
+        Assert.AreEqual(logo ? 1L : 0L, index.Sql("SELECT count(*) FROM artwork_selection_log"));
+        Assert.AreEqual(logo ? 1L : 0L, index.Sql("SELECT count(*) FROM artwork_picks WHERE role='Draft'"));
+        Assert.IsNull(store.TakeArtwork(DateTime.UtcNow, 0, clients.Llm.ArtworkRevision));
+        Assert.IsTrue(store.Progress() is { Busy: false, Remaining: 1, WaitingForImages: 1, ArtworkRetryUtc: not null });
+        available = true;
+        index.Sql("UPDATE artwork_jobs SET improve_retry_utc = 0");
+        await Improve(index, clients);
+        Assert.AreEqual(logo ? 2 : 1, clients.Llm.Info.Requests);
+        Assert.AreEqual(clients.Llm.Info.Requests, store.Progress().ArtworkCalls);
+        Assert.AreEqual(0, store.Progress().Remaining);
+        var input = designer.Requests.Last().GetProperty("input")[0].GetProperty("content");
+        Assert.AreEqual(5, input.GetArrayLength());
+        var logged = (string)index.Sql($"SELECT inputs FROM artwork_selection_log WHERE role='{role}' AND outcome='Accepted'")!;
+        var items = JsonSerializer.Deserialize<SelectionInput[]>(logged)!;
+        Assert.HasCount(2, items);
+        if (logo)
+            Assert.IsFalse(items.Any(x => x.Standard));
+        else
+            Assert.AreEqual(before!.Split('/')[^1], items.Single(x => x.Standard).Original);
+        for (var i = 0; i < items.Length; i++)
+        {
+            Assert.AreEqual(input[i * 2 + 1].GetProperty("text").GetString(), items[i].Code);
+            var url = input[i * 2 + 2].GetProperty("image_url").GetString()!;
+            Assert.AreEqual(ArtworkCandidates.Hash(Convert.FromBase64String(url.Split(',')[1])), items[i].Preview);
+        }
+        Assert.IsTrue(store.Expire(DateTime.UtcNow.AddDays(8)));
+        Assert.AreEqual(0L, index.Sql("SELECT count(*) FROM artwork_selection_log"));
+    }
+
+    private static async Task WaitForSelectionRetry(Index index, MovieConnections clients)
+    {
+        var normal = new ArtworkWorker(index.Store, clients, () => { });
+        var worker = new ArtworkSelectionWorker(index.Store, clients, normal, () => { }, () => { });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            while (index.Sql("SELECT improve_retry_utc FROM artwork_jobs") is not long retry || retry <= 0)
+            {
+                worker.Tick(DateTime.UtcNow, 0, stop.Token);
+                await Task.Delay(20, stop.Token);
+            }
+        }
+        finally { await worker.StopAsync(); }
+    }
+
+    [TestMethod]
+    [DataRow(3, "Done")]
+    [DataRow(29, "Error")]
+    public async Task SelectionDistinguishesMissingImagesFromAnUnexaminedRemainder(int count, string expected)
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var designer = new Designer();
+        var normal = Picture(1920, 1080);
+        var fixture = new Fixture
+        {
+            Model = designer,
+            Images = new ImageHandler((url, _) => Task.FromResult(url == Cdn + "0.jpg"
+                ? ImageResponse(normal) : new HttpResponseMessage(url == Cdn + "1.jpg"
+                    ? HttpStatusCode.NotFound : HttpStatusCode.Gone)))
+        };
+        using var clients = fixture.Build(index);
+        EnableArtwork(clients);
+        var store = await fixture.Prepare(index, clients, Tm);
+        var job = store.TakeArtwork(DateTime.UtcNow.AddSeconds(5))!;
+        var candidates = Enumerable.Range(0, count).Select(i => new ArtworkCandidate(ArtworkRole.Backdrop,
+            Cdn + i + ".jpg", Width: 1920, Height: 1080)
+        { Primary = i == 0 }).ToArray();
+        Assert.IsTrue(store.CacheGallery(job, new(Tm, "80", DateTime.UtcNow.AddMonths(6), candidates), DateTime.UtcNow));
+        await Run(index, clients);
+        await Improve(index, clients, expected);
+        Assert.HasCount(expected == "Done" ? 1 : 0, designer.Requests);
+        Assert.AreEqual((long)Math.Min(count, 28), index.Sql("SELECT sum(requests) FROM artwork_budget"));
+    }
+
+    [TestMethod]
+    public async Task SelectionTimeoutKeepsPreviousArtworkWithoutSpendingAnyModelRequests()
+    {
+        using var index = new Index();
+        index.Add(1, "Маяк.2019.mkv");
+        index.Scan(1);
+        var designer = new Designer();
+        var normal = Picture(1920, 1080);
+        var fixture = new Fixture
+        {
+            Model = designer,
+            Images = new ImageHandler((url, _) => url == Cdn + "main.jpg"
+                ? Task.FromResult(ImageResponse(normal)) : throw new TaskCanceledException())
+        };
+        using var clients = fixture.Build(index);
+        EnableArtwork(clients);
+        var store = await fixture.Prepare(index, clients, Tm);
+        var job = store.TakeArtwork(DateTime.UtcNow.AddSeconds(5))!;
+        Assert.IsTrue(store.CacheGallery(job, new(Tm, "80", DateTime.UtcNow.AddMonths(6),
+            [new(ArtworkRole.Backdrop, Cdn + "main.jpg") { Primary = true },
+             new(ArtworkRole.Backdrop, Cdn + "slow.jpg") { Primary = false }]), DateTime.UtcNow));
+        await Run(index, clients);
+        var baseline = index.Movie.Title.Backdrop;
+        Assert.IsNotNull(baseline);
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            await WaitForSelectionRetry(index, clients);
+            Assert.AreEqual((long)attempt, index.Sql("SELECT improve_failures FROM artwork_jobs"));
+            index.Sql("UPDATE artwork_jobs SET improve_retry_utc = 0");
+        }
+        await Improve(index, clients, "Error");
+        Assert.IsEmpty(designer.Requests);
+        Assert.AreEqual(0, clients.Llm.Info.Requests);
+        Assert.AreEqual(0L, index.Sql("SELECT count(*) FROM artwork_selection_log"));
+        Assert.AreEqual(baseline, index.Movie.Title.Backdrop);
     }
 
     [TestMethod]
@@ -178,6 +361,17 @@ public sealed partial class ArtworkTests
         Assert.AreEqual(before.PosterUrl, after.PosterUrl);
         var old = before.Backdrop!.Split('/')[^1];
         var winner = after.Backdrop!.Split('/')[^1];
+        var inputs = JsonSerializer.Deserialize<SelectionInput[]>((string)index.Sql(
+            "SELECT inputs FROM artwork_selection_log WHERE role = 'Backdrop'")!)!;
+        var standard = inputs.Single(x => x.Standard);
+        Assert.AreEqual(old, standard.Original);
+        Assert.AreEqual(winner, inputs[designer.PreferredBackdrop].Original);
+        Assert.IsFalse(inputs[designer.PreferredBackdrop].Standard);
+        var request = designer.Requests.First();
+        Assert.Contains($"Стандартный фон — {standard.Code}.", request.GetProperty("instructions").GetString()!);
+        Assert.DoesNotContain(old, request.GetRawText());
+        Assert.DoesNotContain(Pk, request.GetRawText());
+        Assert.AreEqual("Designer-v5", index.Sql("SELECT prompt FROM artwork_picks WHERE role='Backdrop'"));
         index.Store.Artwork.Prune(index.Store);
         Assert.IsNull(index.Library.Artwork(after.Id, "Backdrop", -1, 0, old, () => { }));
         Assert.IsNotNull(index.Library.Artwork(after.Id, "Backdrop", -1, 0, winner, () => { }));
@@ -229,6 +423,11 @@ public sealed partial class ArtworkTests
         Assert.AreEqual(calls, store.Progress().ArtworkCalls);
         Assert.AreEqual(0, store.Progress().RecognitionCalls);
         Assert.AreEqual(calls, clients.Llm.Info.Requests);
+        Assert.AreEqual(1L, index.Sql("""
+            SELECT COUNT(*) FROM artwork_selection_log WHERE outcome = 'Accepted'
+                AND json_array_length(evaluation, '$.ranking') = 0
+                AND json_extract(evaluation, '$.reviews.' || CASE role WHEN 'Logo' THEN 'L1' ELSE 'B1' END || '.fit') = 'Не подходит'
+            """));
         Assert.AreEqual(rejectBackdrop ? 0L : 1L, index.Sql("SELECT count(*) FROM artwork_picks"));
         Assert.AreEqual(original.Logo, index.Movie.Title.Logo);
         Assert.AreEqual(original.Backdrop, index.Movie.Title.Backdrop);
@@ -327,6 +526,7 @@ public sealed partial class ArtworkTests
         var title = index.Movie.Title;
         await Improve(index, clients, "Error");
         Assert.AreEqual(Problem.InvalidRequest, clients.Llm.Info.ArtworkProblem);
+        Assert.AreEqual(1L, index.Sql("SELECT count(*) FROM artwork_selection_log WHERE outcome='Error' AND evaluation IS NULL"));
         Assert.IsTrue(clients.Llm.Available);
         Assert.IsFalse(clients.Llm.ArtworkAvailable);
         Assert.AreEqual(title.Backdrop, index.Movie.Title.Backdrop);
@@ -411,13 +611,66 @@ public sealed partial class ArtworkTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SelectionOnlyStandardBackdropCanCompeteAsFrameAgainstArt(bool chat)
+    {
+        var protocol = new LlmArtworkProtocol("Тест", true, 2020, false, [[1], [2], [3], [4], [5]], standardBackdropIndex: 2);
+        var body = JsonSerializer.SerializeToElement(protocol.Body("test", chat, "xhigh"));
+        var instructions = (chat ? body.GetProperty("messages")[0].GetProperty("content") : body.GetProperty("instructions")).GetString()!;
+        Assert.Contains("Стандартный фон — B3.", instructions);
+        var frame = new { kind = "Кадр", fit = "Подходит", note = "Сцена" };
+        var art = Review(false, false);
+        var symbol = new { kind = "Символ", fit = "Подходит", note = "Узор" };
+        ArtworkAnswer Reply(object reviews, params string[] codes) => protocol.Receive(Envelope(chat, new
+        {
+            reviews,
+            ranking = codes.Select(code => new { code, reason = "Композиция" })
+        }), chat);
+
+        var mixed = new { B1 = art, B2 = frame, B3 = frame, B4 = symbol, B5 = art };
+        // Штатный фон участвует наравне с остальными, в том числе вне тройки.
+        CollectionAssert.AreEqual(new[] { 2, 0, 3 }, Reply(mixed, "B3", "B1", "B4").Ranking);
+        CollectionAssert.AreEqual(new[] { 0, 3, 2 }, Reply(mixed, "B1", "B4", "B3").Ranking);
+        CollectionAssert.AreEqual(new[] { 0, 3, 4 }, Reply(mixed, "B1", "B4", "B5").Ranking);
+        Assert.AreEqual(Problem.InvalidResponse, Reply(mixed, "B2", "B1").Problem);
+        Assert.AreEqual(Problem.InvalidResponse, Reply(mixed, "B1", "B3", "B2").Problem);
+        Assert.AreEqual(Problem.InvalidResponse, Reply(mixed, "B3", "B3").Problem);
+        var caution = mixed with { B3 = frame with { fit = "С оговоркой" } };
+        Assert.IsNull(Reply(caution, "B4", "B3").Problem);
+        var bad = mixed with { B3 = frame with { fit = "Не подходит" } };
+        Assert.AreEqual(Problem.InvalidResponse, Reply(bad, "B3").Problem);
+        Assert.IsNull(Reply(bad, "B4").Problem);
+        var onlySymbol = new { B1 = frame, B2 = frame, B3 = frame, B4 = symbol, B5 = frame };
+        Assert.IsNull(Reply(onlySymbol, "B4", "B3").Problem);
+        Assert.AreEqual(Problem.InvalidResponse, Reply(onlySymbol, "B4", "B1").Problem);
+        var allFrames = new { B1 = frame, B2 = frame, B3 = frame, B4 = frame, B5 = frame };
+        Assert.IsNull(Reply(allFrames, "B1").Problem);
+        Assert.IsNull(Reply(allFrames, "B3").Problem);
+        Assert.AreEqual(Problem.InvalidResponse, Reply(allFrames, "B3", "B1").Problem);
+    }
+
+    [TestMethod]
+    public void SelectionDoesNotInferTheStandardFromTheTitleOrFirstPosition()
+    {
+        var protocol = new LlmArtworkProtocol("Стандартный фон — B1.", false, null, false, [[1], [2]]);
+        var body = JsonSerializer.SerializeToElement(protocol.Body("test", false, "xhigh"));
+        Assert.DoesNotContain("Стандартный фон — B1.", body.GetProperty("instructions").GetString()!);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            new LlmArtworkProtocol("Тест", false, null, false, [[1]], 1).Body("test", false, "xhigh"));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            new LlmArtworkProtocol("Тест", false, null, true, [[1]], 0).Body("test", false, "xhigh"));
+    }
+
+    [TestMethod]
     public void SelectionRejectsInvalidRankingAndKeepsFramesOnlyAsFallback()
     {
         var protocol = new LlmArtworkProtocol("Тест", false, 2020, false, [[1], [2]]);
         var frame = new { kind = "Кадр", fit = "Подходит", note = "Сцена" };
         ArtworkAnswer Reply(object reviews, params string[] codes) => protocol.Receive(Envelope(false, new
         {
-            reviews, ranking = codes.Select(code => new { code, reason = "Тест" })
+            reviews,
+            ranking = codes.Select(code => new { code, reason = "Тест" })
         }), false);
         var art = new { B1 = frame, B2 = Review(false, false) };
         Assert.AreEqual(Problem.InvalidResponse, Reply(art, "B1").Problem);

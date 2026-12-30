@@ -48,17 +48,17 @@ internal sealed partial class TmdbImages
     // Ключи и базовый адрес API этому клиенту неизвестны. Для всех
     // поставщиков используем один маршрут изображений TMDB из настроек.
     internal async Task<ArtworkDownload?> DownloadAsync(string url, ArtworkCandidate candidate,
-        long revision, CancellationToken token, Action? retry = null, Action? tooLarge = null)
+        long revision, CancellationToken token, Action? retry = null, Action? tooLarge = null, bool selection = false)
     {
         await downloads.WaitAsync(token);
-        try { return await DownloadCoreAsync(url, candidate, revision, token, retry, tooLarge); }
+        try { return await DownloadCoreAsync(url, candidate, revision, token, retry, tooLarge, selection); }
         finally { downloads.Release(); }
     }
 
     // Цепочка разрешённых перенаправлений занимает одно место. Повторный
     // захват здесь заблокировал бы восемь одновременных перенаправлений.
     private async Task<ArtworkDownload?> DownloadCoreAsync(string url, ArtworkCandidate candidate,
-        long revision, CancellationToken token, Action? retry, Action? tooLarge)
+        long revision, CancellationToken token, Action? retry, Action? tooLarge, bool selection)
     {
         if (ArtworkLinks.Public(url) == null)
             return null;
@@ -68,7 +68,12 @@ internal sealed partial class TmdbImages
         {
             if (host == "image.tmdb.org")
             {
-                if (PanelAddress.Url is not { } address || TmdbRoutes.Image(new(address), url) is not { } route)
+                if (PanelAddress.Url is not { } address)
+                {
+                    retry?.Invoke();
+                    return null;
+                }
+                if (TmdbRoutes.Image(new(address), url) is not { } route)
                     return null;
                 uri = route;
                 host += "-" + revision;
@@ -81,7 +86,7 @@ internal sealed partial class TmdbImages
                     retry?.Invoke();
                     return null;
                 }
-                using var response = await http.GetAsync(uri, token);
+                using var response = await GetImageAsync(uri, selection, token);
                 if (url.StartsWith("https://kinopoiskapiunofficial.tech/", StringComparison.Ordinal) &&
                     response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found &&
                     Redirect(uri, response.Headers.Location))
@@ -92,7 +97,7 @@ internal sealed partial class TmdbImages
                     {
                         // Разрешён только конечный публичный адрес Яндекса.
                         foreach (var version in ArtworkLinks.Versions(uri.OriginalString))
-                            if (await DownloadCoreAsync(version, candidate, revision, token, retry, tooLarge) is { } imageFile)
+                            if (await DownloadCoreAsync(version, candidate, revision, token, retry, tooLarge, selection) is { } imageFile)
                                 return imageFile;
                         return null;
                     }
@@ -101,6 +106,8 @@ internal sealed partial class TmdbImages
                 var now = DateTime.UtcNow;
                 if (response.StatusCode != HttpStatusCode.OK)
                 {
+                    if (selection && response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                        return null;
                     retry?.Invoke();
                     if (response.StatusCode is HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError)
                     {
