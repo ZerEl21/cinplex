@@ -217,5 +217,6 @@ internal sealed partial class TmdbImages(FolderStore folders, HttpMessageHandler
     {
         http.Dispose();
         sending.Dispose();
+        starting.Dispose();
     }
 }

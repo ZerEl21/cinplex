@@ -8,7 +8,8 @@ internal sealed record ArtworkDownload(byte[] Bytes, ArtworkImage Image, DateTim
 internal sealed partial class TmdbImages
 {
     internal TimeSpan Interval { get; init; }
-    private readonly Dictionary<string, DateTime> paused = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> paused = new();
+    private readonly SemaphoreSlim starting = new(1, 1);
     private DateTime next;
 
     private bool ReserveDownload(string host, DateTime now)
@@ -60,15 +61,20 @@ internal sealed partial class TmdbImages
             }
             for (int hop = 0; hop <= 1; hop++)
             {
-                var delay = next - DateTime.UtcNow;
-                if (delay > TimeSpan.Zero)
-                    await Task.Delay(delay, token);
-                if (!ReserveDownload(host, DateTime.UtcNow))
+                await starting.WaitAsync(token);
+                try
                 {
-                    retry?.Invoke();
-                    return null;
+                    var delay = next - DateTime.UtcNow;
+                    if (delay > TimeSpan.Zero)
+                        await Task.Delay(delay, token);
+                    if (!ReserveDownload(host, DateTime.UtcNow))
+                    {
+                        retry?.Invoke();
+                        return null;
+                    }
+                    next = DateTime.UtcNow + Interval;
                 }
-                next = DateTime.UtcNow + Interval;
+                finally { starting.Release(); }
                 using var response = await http.GetAsync(uri, token);
                 if (url.StartsWith("https://kinopoiskapiunofficial.tech/", StringComparison.Ordinal) &&
                     response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found &&

@@ -502,6 +502,9 @@ dialog::backdrop { background: #060512b8; backdrop-filter: blur(5px); }
 .provider-body .actions .primary { height: 40px; }
 .key-form { display: contents; }
 .key-form .heading { margin: 10px 0 4px; min-height: 24px; }
+.key-form .llm-tasks { display: grid; gap: 12px; margin-block: 18px 8px; }
+.llm-tasks label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.llm-tasks input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .key-form a, .reset-address { padding: 0; font-size: 13px; font-weight: 500; }
 .reset-address { background: none; color: var(--accent); }
 .reset-address:hover { background: none; color: white; }

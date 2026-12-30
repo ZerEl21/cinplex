@@ -126,12 +126,19 @@ public sealed partial class TmdbTests
             var html = WebUtility.HtmlDecode(await client.GetStringAsync(page));
             Assert.Contains("Языковая модель", html);
             Assert.Contains("Поиск в интернете", html);
+            Assert.Contains("Помогать распознавать фильмы и сериалы", html);
+            Assert.Contains("Улучшать выбор фонов и логотипов", html);
+            Assert.Contains("Уровень рассуждений для фонов", html);
+            var tasks = Regex.Matches(html, """<input type="checkbox" name="([^"]+)"[^>]*>""");
+            CollectionAssert.AreEqual(new[] { "recognition", "artwork" }, tasks.Select(t => t.Groups[1].Value).ToArray());
+            Assert.Contains("checked", tasks[0].Value);
+            Assert.DoesNotContain("checked", tasks[1].Value);
             Assert.Contains("gpt-6-luna", html);
             Assert.Contains("value=\"100\"", html);
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
             var settings = app.Services.GetRequiredService<MovieConnections>().Llm;
             Assert.IsNull(settings.Revision);
-            async Task<string> Post(string action, string? key = null, string address = Root)
+            async Task<string> Post(string action, string? key = null, string address = Root, bool recognize = true, bool improve = false)
             {
                 var form = new Dictionary<string, string>
                 {
@@ -142,7 +149,10 @@ public sealed partial class TmdbTests
                     ["protocol"] = chat ? "chat" : "responses",
                     ["limit"] = "2",
                     ["web"] = "true",
-                    ["model"] = "some-model"
+                    ["model"] = "some-model",
+                    ["effort"] = improve ? "medium" : "xhigh",
+                    ["recognition"] = recognize.ToString(),
+                    ["artwork"] = improve.ToString()
                 };
                 if (key != null)
                     form.Add("key", key);
@@ -189,12 +199,27 @@ public sealed partial class TmdbTests
             await Post("disable");
             Assert.IsNull(settings.Revision);
             Assert.IsTrue(settings.Info.Saved);
+            Assert.IsTrue(settings.Info.Recognition);
+            Assert.IsFalse(settings.Info.Artwork);
+            Assert.AreEqual("xhigh", settings.Info.Effort);
+            await Post("save", recognize: false, improve: true);
+            Assert.IsNull(settings.ArtworkRevision);
+            await Post("enable");
+            Assert.IsNull(settings.Revision);
+            Assert.IsNotNull(settings.ArtworkRevision);
+            Assert.IsFalse(settings.Available);
+            Assert.IsTrue(settings.ArtworkAvailable);
+            Assert.AreEqual(1, settings.Info.Requests);
+            await Post("disable");
         }
         finally { await app.StopAsync(); }
 
         index.Restart();
         using var reopened = api.Build(index.Store);
         Assert.AreEqual(Root, reopened.Llm.Info.Address);
+        Assert.IsFalse(reopened.Llm.Info.Recognition);
+        Assert.IsTrue(reopened.Llm.Info.Artwork);
+        Assert.AreEqual("medium", reopened.Llm.Info.Effort);
         Assert.AreEqual(!chat, reopened.Llm.Info.Web);
         Assert.AreEqual(1, reopened.Llm.Info.Requests);
         Assert.AreEqual(ModelKey, reopened.Llm.ReadKeyForPanel());

@@ -155,7 +155,7 @@ internal sealed partial class MovieProvider
                 var original = MovieLookup.Field(data, "original_language");
                 var primary = ArtworkLinks.Tmdb(MovieLookup.Field(data, "poster_path"));
                 var backdrop = ArtworkLinks.Tmdb(MovieLookup.Field(data, "backdrop_path"));
-                var candidates = ArtworkLinks.Gallery(pictures, original, primaryPoster: primary, primaryBackdrop: backdrop);
+                var candidates = ArtworkLinks.Gallery(pictures, original, primaryPoster: primary, primaryBackdrop: backdrop, extended: true);
                 var until = response.ExpiresUtc;
                 // Если оригинал на другом языке и русской графики не хватает,
                 // проверяем также галерею без языкового фильтра.
@@ -166,7 +166,7 @@ internal sealed partial class MovieProvider
                     var all = await Get($"{path}/images");
                     if (MovieLookup.Field(all.Data, "id") != known.Value)
                         return new NoMatch(Rejection.Conflict, Issue: MatchIssue.ExternalId);
-                    candidates = ArtworkLinks.Gallery(all.Data, original, primaryPoster: primary, primaryBackdrop: backdrop);
+                    candidates = ArtworkLinks.Gallery(all.Data, original, primaryPoster: primary, primaryBackdrop: backdrop, extended: true);
                     if (all.ExpiresUtc < until)
                         until = all.ExpiresUtc;
                 }

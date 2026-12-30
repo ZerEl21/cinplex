@@ -10,7 +10,22 @@
         <option value="chat" selected="@(settings.Protocol == "chat")">Совместимый с OpenAI Chat Completions</option>
     </select>
 </div>
-<div class="heading" data-llm-web><label for="llm-web">Поиск в интернете</label></div>
+<div class="heading llm-tasks">
+    <label><input type="checkbox" name="recognition" value="true" checked="@settings.Recognition">
+        Помогать распознавать фильмы и сериалы</label>
+    <label><input type="checkbox" name="artwork" value="true" checked="@settings.Artwork">
+        Улучшать выбор фонов и логотипов</label>
+</div>
+<div class="heading"><label for="llm-effort">Уровень рассуждений для фонов</label></div>
+<div class="path">
+    <select name="effort" id="llm-effort">
+        @foreach (var value in new[] { "medium", "high", "xhigh" })
+        {
+            <option value="@value" selected="@(settings.Effort == value)">@value</option>
+        }
+    </select>
+</div>
+<div class="heading" data-llm-web><label for="llm-web">Поиск в интернете при распознавании</label></div>
 <div class="path" data-llm-web>
     <select name="web" id="llm-web">
         <option value="true" selected="@settings.Web">Разрешить при необходимости</option>
@@ -40,5 +55,5 @@
 <div class="path">
     <input type="number" required name="limit" id="llm-limit" min="1" max="1000" value="@settings.Limit">
 </div>
-<p class="llm-notice">Один разбор занимает до четырёх запросов к модели. В лимит входят и проверки подключения.
-    После сохранения включите распознавание отдельно.</p>
+<p class="llm-notice">Общий лимит включает распознавание (до четырёх запросов), оформление
+    (до двух на произведение) и проверки подключения. После сохранения включите подключение отдельно.</p>

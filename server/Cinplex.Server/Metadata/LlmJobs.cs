@@ -22,7 +22,7 @@ internal sealed partial class MetadataStore
             UPDATE metadata_jobs SET llm_outcome = NULL
             WHERE provider = 'tmdb' AND kind = 'Title' AND status = 'NoMatch' AND last_attempt_utc < $started
               AND llm_outcome IN ('Sent','Error','Other','Unknown','Rejected')
-              AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled)
+              AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_recognition)
               AND NOT EXISTS (SELECT 1 FROM metadata_links l WHERE l.title_id = metadata_jobs.title_id)
               AND title_id IN (SELECT t.id
 
@@ -62,7 +62,7 @@ internal sealed partial class MetadataStore
         if (movies?.Llm.Revision != attempt.Revision)
             return false;
         Prepare(command, """
-            SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND revision = $revision
+            SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_recognition AND revision = $revision
               AND NOT EXISTS (SELECT 1 FROM metadata_links WHERE title_id = $id)
             """, ("$revision", attempt.Revision), ("$id", title));
         return command.ExecuteScalar() != null;

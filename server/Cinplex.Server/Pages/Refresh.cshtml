@@ -47,6 +47,10 @@
                 </button>
             </form>
             <p>Если файл уже есть в «Видео», а название или постер не нашлись, повторите поиск по всей медиатеке. Это расходует лимиты сервисов.</p>
+            @if (Model.ImprovesArtwork)
+            {
+                <p>После обычного подбора модель заново оценит фоны и логотипы. До двух платных запросов на произведение.</p>
+            }
             <div class="scan-info metadata-progress" role="status" data-refresh-busy="@(progress.Busy ? "true" : "false")">
                 @if (!progress.Connected)
                 {
@@ -82,6 +86,14 @@
                         <span>@(retry > DateTime.UtcNow
                             ? $"Повторная проверка изображений в фоне с {retry.ToLocalTime():dd.MM HH:mm:ss}"
                             : "Повторно проверяем изображения в фоне")</span>
+                    }
+                    @if (progress.Improvements > 0)
+                    {
+                        <span>Модель выбирает фоны и логотипы, осталось карточек @progress.Improvements</span>
+                    }
+                    @if (progress.ImprovementErrors > 0)
+                    {
+                        <span>Сохранили прежнее оформление из-за ошибки модели · @progress.ImprovementErrors</span>
                     }
                     @if (progress.Pending > 0 && progress.Limited)
                     {

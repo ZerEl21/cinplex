@@ -35,7 +35,8 @@ public sealed class ProvidersModel : PageModel
 
     public async Task<IActionResult> OnPostAsync([FromForm] string provider, [FromForm] string action,
         [FromForm] string? key, [FromForm] string? address, [FromForm] string? images,
-        [FromForm] string? protocol, [FromForm] string? model, [FromForm] int limit, [FromForm] bool web, CancellationToken token)
+        [FromForm] string? protocol, [FromForm] string? model, [FromForm] int limit, [FromForm] bool web,
+        [FromForm] bool recognition, [FromForm] bool artwork, [FromForm] string? effort, CancellationToken token)
     {
         ModelState.Clear();
         if (provider == LlmConnection.Source)
@@ -52,7 +53,8 @@ public sealed class ProvidersModel : PageModel
             }
             if (action == "save")
             {
-                Error = llm.SaveSettings(key?.Trim(), address?.Trim(), model?.Trim(), protocol, limit, web);
+                Error = llm.SaveSettings(key?.Trim(), address?.Trim(), model?.Trim(), protocol, limit, web,
+                    recognition || (effort == null && !artwork), artwork, effort ?? "xhigh");
                 if (Error != null)
                 {
                     ErrorFor = provider;

@@ -6,6 +6,7 @@ using Microsoft.Data.Sqlite;
 namespace Cinplex.Server.Metadata;
 
 internal sealed record ArtworkGallery(string Provider, string Id, DateTime Until, ArtworkCandidate[] Candidates) : MetadataResult;
+internal sealed record DuePick(string Provider, string External, string Hash, string Key, string Role);
 internal sealed record ArtworkChoice(ArtworkRole Role, long Episode, string Provider, int Score,
     string Key, string Hash, DateTime Refresh, DateTime Until, string? Language, long Fetched = 0)
 {
@@ -17,6 +18,10 @@ internal sealed record ArtworkJob(long Title, int Season, long Generation, long 
     Dictionary<string, long> Settings, EpisodeFile[] Files, EpisodeBinding[] Bindings, SeriesInfo? Series,
     DateTime Until, string? SeasonSource, ExternalId? KpId, long? ManualUtc = null)
 {
+    internal string? ImproveStage { get; init; }
+    internal long? LlmRevision { get; init; }
+    internal string? Draft { get; init; }
+    internal DuePick[] DuePicks { get; init; } = [];
     // У старой галереи сериала Primary = false даже для основной афиши.
     // Среди трёх сохранённых кандидатов её может вообще не быть.
     internal bool RecheckSeriesPoster => Season < 0 && Links[0].Kind == "Series" &&
@@ -31,7 +36,10 @@ internal sealed partial class MetadataStore
 
     private static void ScheduleArtwork(SqliteCommand command, long title, int season) =>
         Execute(command, """
-            INSERT INTO artwork_jobs(title_id, season, next_utc) VALUES ($id, $season, $next)
+            INSERT INTO artwork_jobs(title_id, season, next_utc, improve_stage)
+            VALUES ($id, $season, $next, CASE WHEN $season = -1 AND EXISTS (
+                SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork)
+                THEN 'Waiting' END)
             ON CONFLICT DO UPDATE SET revision = revision + 1, next_utc = $next, failures = 0
             """, ("$id", title), ("$season", season), ("$next", DateTime.UtcNow.AddSeconds(1).Ticks));
 
@@ -104,16 +112,21 @@ internal sealed partial class MetadataStore
         return result;
     }
 
-    internal ArtworkJob? TakeArtwork(DateTime now, long opened = 0)
+    internal ArtworkJob? TakeArtwork(DateTime now, long opened = 0, long? llm = null, long[]? busy = null)
     {
         using var db = folders.Open();
         using var transaction = db.BeginTransaction(deferred: true);
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        Prepare(command, """
-            SELECT j.title_id, j.season, i.generation, j.revision, j.failures, j.selection_version, j.manual_utc
+        var due = llm == null ? "j.next_utc <= $now" : """
+            j.season = -1 AND j.improve_stage IN ('Backdrop', 'Logo') AND j.next_utc > $now
+            AND j.title_id NOT IN (SELECT value FROM json_each($busy))
+            """;
+        Prepare(command, $$"""
+            SELECT j.title_id, j.season, i.generation, j.revision, j.failures, j.selection_version, j.manual_utc,
+                j.improve_stage, (SELECT file_key FROM artwork_picks WHERE title_id = j.title_id AND role = 'Draft' AND expires_utc > $now)
             FROM artwork_jobs j JOIN metadata_inputs i ON i.title_id = j.title_id
-            WHERE i.active AND i.dirty = 0 AND i.rules_version = $rules AND j.next_utc <= $now
+            WHERE i.active AND i.dirty = 0 AND i.rules_version = $rules AND {{due}}
               AND NOT EXISTS (SELECT 1 FROM metadata_refresh r WHERE r.title_id = j.title_id AND r.state = 'Queued')
               AND NOT EXISTS (SELECT 1 FROM metadata_jobs p WHERE p.title_id = j.title_id AND p.manual
                   AND (p.kind = 'Title' OR (p.kind = 'Season' AND p.season = j.season)))
@@ -124,8 +137,11 @@ internal sealed partial class MetadataStore
                   AND s.expires_utc > $now AND
                   (j.season = -1 OR EXISTS (SELECT 1 FROM metadata_episode_links e
                       WHERE e.title_id = j.title_id AND e.provider = l.provider AND e.season = j.season)))
-            ORDER BY (j.title_id = $opened) DESC, j.next_utc, j.season, j.title_id LIMIT 1
+            ORDER BY {{(llm == null ? "" : "(j.improve_stage = 'Logo') DESC,")}}
+                (j.title_id = $opened) DESC, j.next_utc, j.season, j.title_id LIMIT 1
             """, ("$opened", opened), ("$rules", RulesVersion), ("$now", now.Ticks));
+        if (llm != null)
+            command.Parameters.AddWithValue("$busy", JsonSerializer.Serialize(busy ?? []));
         using var row = command.ExecuteReader();
         if (!row.Read())
             return null;
@@ -136,6 +152,8 @@ internal sealed partial class MetadataStore
         var failures = row.GetInt32(4);
         var selectionVersion = row.GetInt32(5);
         long? manual = row.IsDBNull(6) ? null : row.GetInt64(6);
+        var stage = row.IsDBNull(7) ? null : row.GetString(7);
+        var draft = row.IsDBNull(8) ? null : row.GetString(8);
         row.Close();
         var links = movies!.Providers.Select(p => ReadLink(command, title, now, p.Name).Snapshot)
             .OfType<MetadataSnapshot>().ToArray();
@@ -192,10 +210,21 @@ internal sealed partial class MetadataStore
                 choices.Add(new(Enum.Parse<ArtworkRole>(rows.GetString(0)), rows.GetInt64(1), rows.GetString(2),
                     rows.GetInt32(3), rows.GetString(4), rows.GetString(5), new(rows.GetInt64(6), DateTimeKind.Utc),
                     new(rows.GetInt64(7), DateTimeKind.Utc), rows.IsDBNull(8) ? null : rows.GetString(8), rows.GetInt64(9)));
+        var duePicks = new List<DuePick>();
+        if (season < 0 && llm == null && manual == null)
+        {
+            Prepare(command, """
+                SELECT provider, external_id, url_hash, file_key, role FROM artwork_picks
+                WHERE title_id = $id AND refresh_utc <= $now AND expires_utc > $now AND role <> 'Draft'
+                """, ("$id", title), ("$now", now.Ticks));
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+                duePicks.Add(new(rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.GetString(3), rows.GetString(4)));
+        }
         var files = links[0].Kind == "Series" ? ReadFiles(command, title).Select(f => f.File).ToArray() : [];
         return new(title, season, generation, revision, failures, selectionVersion, links, galleries.ToArray(), choices,
             ArtworkSettings(command), files, bindings, source == null ? null : ReadSeries(command, title, source),
-            until, source, kp, manual);
+            until, source, kp, manual) { ImproveStage = stage, LlmRevision = llm, Draft = draft, DuePicks = [.. duePicks] };
     }
 
     internal bool ArtworkCurrent(ArtworkJob job, DateTime now, Action<SqliteCommand>? write = null)
@@ -206,6 +235,17 @@ internal sealed partial class MetadataStore
         using var transaction = db.BeginTransaction(deferred: write == null);
         using var command = db.CreateCommand();
         command.Transaction = transaction;
+        if (!CheckArtwork(command, job, now, write != null))
+            return false;
+        write?.Invoke(command);
+        transaction.Commit();
+        return true;
+    }
+
+    private bool CheckArtwork(SqliteCommand command, ArtworkJob job, DateTime now, bool verifyLinks)
+    {
+        if (job.Until <= now || job.LlmRevision != null && movies?.Llm.ArtworkRevision != job.LlmRevision)
+            return false;
         Prepare(command, """
             SELECT i.fingerprint FROM artwork_jobs j JOIN metadata_inputs i USING(title_id)
             WHERE j.title_id = $id AND j.season = $season AND j.revision = $revision
@@ -215,14 +255,8 @@ internal sealed partial class MetadataStore
         if (command.ExecuteScalar() is not string fingerprint ||
             !ArtworkSettings(command).OrderBy(p => p.Key).SequenceEqual(job.Settings.OrderBy(p => p.Key)))
             return false;
-        if (write == null)
-            return true;
-        if (ReadInput(command, job.Title)?.Fingerprint != fingerprint || job.Links.Any(l =>
-            ReadLink(command, job.Title, now, l.Provider).Snapshot != l))
-            return false;
-        write(command);
-        transaction.Commit();
-        return true;
+        return !verifyLinks || ReadInput(command, job.Title)?.Fingerprint == fingerprint && job.Links.All(l =>
+            ReadLink(command, job.Title, now, l.Provider).Snapshot == l);
     }
 
     internal bool CacheGallery(ArtworkJob job, ArtworkGallery gallery, DateTime now) =>
@@ -244,9 +278,14 @@ internal sealed partial class MetadataStore
 
     internal bool FinishArtwork(ArtworkJob job, DateTime now, DateTime next, bool failed, int version = ArtworkVersion) =>
         ArtworkCurrent(job, now, command => Execute(command, """
-            UPDATE artwork_jobs SET next_utc = $next, failures = $failures, revision = revision + 1,
-                selection_version = $version, manual_utc = CASE WHEN $failures > 0 THEN manual_utc END
+            UPDATE artwork_jobs SET next_utc = MIN($next, COALESCE((
+                SELECT MIN(refresh_utc) FROM artwork_picks WHERE title_id = $id AND season = $season AND refresh_utc > $now
+            ), $next)), failures = $failures, revision = revision + 1,
+                selection_version = $version, manual_utc = CASE WHEN $failures > 0 THEN manual_utc END,
+                improve_stage = CASE WHEN improve_stage = 'Waiting' AND ($failures = 0 OR EXISTS (
+                    SELECT 1 FROM artwork_files WHERE title_id = $id AND role = 'Backdrop' AND expires_utc > $now))
+                    THEN 'Backdrop' ELSE improve_stage END
             WHERE title_id = $id AND season = $season
             """, ("$id", job.Title), ("$season", job.Season), ("$next", next.Ticks),
-            ("$failures", failed ? Math.Min(job.Failures + 1, 10) : 0), ("$version", version)));
+            ("$failures", failed ? Math.Min(job.Failures + 1, 10) : 0), ("$version", version), ("$now", now.Ticks)));
 }

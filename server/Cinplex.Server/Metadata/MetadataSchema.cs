@@ -180,6 +180,34 @@ internal static class MetadataSchema
             FOREIGN KEY (title_id, season) REFERENCES artwork_jobs(title_id, season) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS artwork_expiry ON artwork_files(expires_utc);
+        -- Draft хранит проверенный фон между запросами. Видимая пара меняется
+        -- одной транзакцией, штатные файлы по-прежнему принадлежат ArtworkWorker.
+        CREATE TABLE IF NOT EXISTS artwork_picks (
+            title_id INTEGER NOT NULL,
+            season INTEGER NOT NULL DEFAULT -1 CHECK(season = -1),
+            role TEXT NOT NULL CHECK(role IN ('Draft','Backdrop','Logo')),
+            provider TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            tmdb_image INTEGER NOT NULL,
+            file_key TEXT NOT NULL,
+            url_hash TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            expires_utc INTEGER NOT NULL,
+            refresh_utc INTEGER NOT NULL,
+            prompt TEXT NOT NULL,
+            ranking TEXT NOT NULL,
+            PRIMARY KEY(title_id, role),
+            FOREIGN KEY(title_id, season) REFERENCES artwork_jobs(title_id, season) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS picks_expiry ON artwork_picks(expires_utc);
+        CREATE TRIGGER IF NOT EXISTS picks_unlinked AFTER DELETE ON metadata_links BEGIN
+            DELETE FROM artwork_picks WHERE title_id = OLD.title_id AND provider = OLD.provider;
+        END;
+        CREATE TRIGGER IF NOT EXISTS picks_backdrop AFTER DELETE ON artwork_picks WHEN OLD.role = 'Backdrop' BEGIN
+            DELETE FROM artwork_picks WHERE title_id = OLD.title_id AND role = 'Logo';
+        END;
         CREATE TABLE IF NOT EXISTS artwork_budget (
             host TEXT PRIMARY KEY, requests INTEGER NOT NULL, reset_utc INTEGER NOT NULL
         );

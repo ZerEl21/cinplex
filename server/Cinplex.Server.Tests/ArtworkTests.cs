@@ -11,7 +11,7 @@ using Index = Cinplex.Server.Tests.CatalogTests.Index;
 namespace Cinplex.Server.Tests;
 
 [TestClass]
-public sealed class ArtworkTests
+public sealed partial class ArtworkTests
 {
     private const string Ott = "https://avatars.mds.yandex.net/get-ott/123/abc123/";
     private const string Cdn = "https://image.tmdb.org/t/p/original/";
@@ -243,10 +243,12 @@ public sealed class ArtworkTests
         internal bool NoApi;
         internal string? ImagePolicy;
         internal Action? BeforeImage;
+        internal HttpMessageHandler? Model;
         internal readonly string Poster = Cdn + "cover.jpg";
         private static HttpResponseMessage Json(object body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
 
-        internal MovieConnections Build(Index index) => new(index.Store, name => new Handler(request =>
+        internal MovieConnections Build(Index index) => new(index.Store, name =>
+            name == LlmConnection.Source && Model != null ? Model : new Handler(request =>
         {
             var url = request.RequestUri!.AbsoluteUri;
             var path = request.RequestUri.PathAndQuery;

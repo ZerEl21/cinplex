@@ -8,7 +8,16 @@ internal sealed record CardPicture(string Url, string Provider, int Width, int H
 public sealed partial class LibraryStore
 {
     private static readonly string SelectedArtwork = $"""
-        FROM artwork_files a JOIN metadata_inputs i ON i.title_id = a.title_id
+        FROM (
+            SELECT f.title_id, f.season, f.role, f.episode_id, f.file_key, f.provider, f.width, f.height, f.mime, f.expires_utc
+            FROM artwork_files f WHERE f.season <> -1 OR f.role NOT IN ('Backdrop','Logo') OR NOT EXISTS (
+                SELECT 1 FROM artwork_picks p JOIN artwork_picks b ON b.title_id = p.title_id AND b.role = 'Backdrop'
+                WHERE p.title_id = f.title_id AND p.role = f.role AND p.expires_utc > $now AND b.expires_utc > $now)
+            UNION ALL
+            SELECT p.title_id, -1, p.role, 0, p.file_key, p.provider, p.width, p.height, p.mime, p.expires_utc
+            FROM artwork_picks p JOIN artwork_picks b ON b.title_id = p.title_id AND b.role = 'Backdrop'
+            WHERE p.role <> 'Draft' AND b.expires_utc > $now
+        ) a JOIN metadata_inputs i ON i.title_id = a.title_id
         WHERE i.active AND i.dirty = 0 AND i.rules_version = {MetadataStore.RulesVersion}
           AND (a.role <> 'Backdrop' OR (a.width >= {ArtworkCandidate.BackdropWidth} AND a.height >= {ArtworkCandidate.BackdropHeight}))
           AND a.expires_utc > $now AND EXISTS (

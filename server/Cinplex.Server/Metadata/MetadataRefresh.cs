@@ -4,9 +4,10 @@ using System.Text.Json;
 namespace Cinplex.Server.Metadata;
 
 internal sealed record RefreshProgress(int Total, int Pending, int Updated, int Ambiguous, int Skipped,
-    int ArtworkPending, DateTime? ArtworkRetryUtc, bool Connected, bool Limited, bool Retry)
+    int ArtworkPending, DateTime? ArtworkRetryUtc, bool Connected, bool Limited, bool Retry,
+    int Improvements, int ImprovementErrors)
 {
-    internal bool Busy => Connected && (Pending > 0 || ArtworkPending > 0);
+    internal bool Busy => Connected && (Pending > 0 || ArtworkPending > 0 || Improvements > 0);
     internal int Missed => Total - Pending - Updated - Ambiguous - Skipped;
 }
 
@@ -28,7 +29,7 @@ internal sealed partial class MetadataStore
             ), assistance AS (
                 SELECT j.title_id {{AssistanceDue}}
                   AND EXISTS (SELECT 1 FROM providers WHERE provider = 'tmdb' AND (problem IS NULL OR resume_utc <= $now))
-                  AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled
+                  AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_recognition
                     AND (problem IS NULL OR resume_utc <= $now) AND (requests < allowance OR reset_utc <= $now))
             ), work AS (
                 SELECT r.state, r.title_id, r.state <> 'Queued' AND i.active IS NOT 1 AS skipped,
@@ -58,14 +59,23 @@ internal sealed partial class MetadataStore
                 EXISTS (SELECT 1 FROM providers WHERE (provider <> 'tmdb' AND remaining * 10 <= allowance AND reset_utc > $now)
                     OR (problem IN ('Daily','Limit','Rate','Total') AND (resume_utc IS NULL OR resume_utc > $now))),
                 EXISTS (SELECT 1 FROM metadata_jobs WHERE manual AND status = 'Retry') OR
-                EXISTS (SELECT 1 FROM providers WHERE problem IS NOT NULL AND (resume_utc IS NULL OR resume_utc > $now))
+                EXISTS (SELECT 1 FROM providers WHERE problem IS NOT NULL AND (resume_utc IS NULL OR resume_utc > $now)),
+                (SELECT COUNT(*) FROM artwork_jobs a JOIN work w USING(title_id)
+                    WHERE w.state = 'Matched' AND NOT w.skipped AND a.season = -1 AND
+                    (a.improve_stage IN ('BackdropSent','LogoSent') OR
+                     (a.improve_stage IN ('Backdrop','Logo') AND EXISTS (
+                        SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork
+                          AND llm_art_problem IS NULL AND (problem IS NULL OR problem IN ('InvalidRequest','InvalidResponse')
+                            OR resume_utc <= $now) AND (requests < allowance OR reset_utc <= $now))))),
+                (SELECT COUNT(*) FROM artwork_jobs a JOIN work w USING(title_id)
+                    WHERE w.state = 'Matched' AND NOT w.skipped AND a.improve_stage = 'Error')
             FROM work
             """, ("$now", DateTime.UtcNow.Ticks), ("$provider", TmdbLookup.Source), ("$rules", RulesVersion));
         using var row = command.ExecuteReader();
         row.Read();
         return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2), row.GetInt32(3), row.GetInt32(4),
             row.GetInt32(5), row.IsDBNull(6) ? null : new DateTime(row.GetInt64(6), DateTimeKind.Utc),
-            row.GetBoolean(7), row.GetBoolean(8), row.GetBoolean(9));
+            row.GetBoolean(7), row.GetBoolean(8), row.GetBoolean(9), row.GetInt32(10), row.GetInt32(11));
     }
 
     internal bool RequestRefresh()
@@ -122,6 +132,12 @@ internal sealed partial class MetadataStore
     private void ScheduleRefreshDetails(SqliteCommand command, long title, MatchedSeries? series, DateTime now)
     {
         MarkArtwork(command, title, -1, now);
+        Execute(command, """
+            DELETE FROM artwork_picks WHERE title_id = $id AND role = 'Draft';
+            UPDATE artwork_jobs SET improve_stage = CASE WHEN EXISTS (
+                SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_artwork)
+                THEN 'Waiting' END WHERE title_id = $id AND season = -1
+            """, ("$id", title));
         if (series == null)
             return;
         // Часть сезонов уже пришла в ходе проверки сериала. Повторный

@@ -12,6 +12,7 @@ public sealed class RefreshModel(FolderStore folders, ScanQueue scans) : PageMod
     internal LibrarySource[] Sources { get; private set; } = [];
     internal bool NothingToRefresh { get; private set; }
     internal bool UsesLlm => HttpContext.RequestServices.GetRequiredService<MovieConnections>().Llm.Revision.HasValue;
+    internal bool ImprovesArtwork => HttpContext.RequestServices.GetRequiredService<MovieConnections>().Llm.ArtworkRevision.HasValue;
 
     public void OnGet()
     {

@@ -46,6 +46,7 @@ internal sealed partial class MetadataStore
                 ) THEN 0 ELSE next_utc END;
             DELETE FROM artwork_galleries WHERE provider = 'tmdb';
             DELETE FROM artwork_files WHERE provider = 'tmdb' OR tmdb_image = 1;
+            DELETE FROM artwork_picks WHERE provider = 'tmdb' OR tmdb_image = 1;
             """);
     }
 

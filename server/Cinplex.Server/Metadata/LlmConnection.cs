@@ -7,7 +7,8 @@ using Cinplex.Server.Sources;
 namespace Cinplex.Server.Metadata;
 
 internal sealed record LlmInfo(bool Saved, bool Enabled, string Protocol, string? Address, string Model,
-    int Limit, int Requests, DateTime Reset, Problem? Problem, DateTime? Resume, bool Web);
+    int Limit, int Requests, DateTime Reset, Problem? Problem, DateTime? Resume, bool Web,
+    bool Recognition, bool Artwork, string Effort, Problem? ArtworkProblem);
 
 internal sealed class LlmConnection : IDisposable
 {
@@ -17,7 +18,8 @@ internal sealed class LlmConnection : IDisposable
     internal const int DefaultLimit = 100;
     private sealed record Settings(string Protocol, string Address, string Model, string Key, bool Web = false);
     private sealed record State(long Revision, byte[]? Secret, bool Enabled, int Limit, int Requests,
-        DateTime Reset, Problem? Problem = null, DateTime? Resume = null)
+        DateTime Reset, Problem? Problem = null, DateTime? Resume = null,
+        bool Recognition = true, bool Artwork = false, string Effort = "xhigh", Problem? ArtworkProblem = null)
     {
         internal State At(DateTime now)
         {
@@ -32,8 +34,13 @@ internal sealed class LlmConnection : IDisposable
     private readonly object gate = new();
     private volatile State state;
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
-    internal long? Revision => state is { Enabled: true } current ? current.Revision : null;
-    internal bool Available => state.At(Now) is { Enabled: true, Problem: null } current && current.Requests < current.Limit;
+    internal long? Revision => state is { Enabled: true, Recognition: true } current ? current.Revision : null;
+    internal bool Available => state.At(Now) is { Enabled: true, Recognition: true, Problem: null } current && current.Requests < current.Limit;
+    internal long? ArtworkRevision => state is { Enabled: true, Artwork: true } current ? current.Revision : null;
+    internal int ArtworkRemaining => state.At(Now) is { Enabled: true, Artwork: true, ArtworkProblem: null } current &&
+        (current.Problem is null or Problem.InvalidResponse or Problem.InvalidRequest)
+            ? Math.Max(0, current.Limit - current.Requests) : 0;
+    internal bool ArtworkAvailable => ArtworkRemaining > 0;
 
     internal LlmConnection(FolderStore folders, HttpMessageHandler? handler, TimeProvider clock)
     {
@@ -41,21 +48,25 @@ internal sealed class LlmConnection : IDisposable
         this.clock = clock;
         http = new(handler ?? TmdbRoutes.Handler())
         {
-            Timeout = TimeSpan.FromSeconds(45),
+            Timeout = Timeout.InfiniteTimeSpan,
             MaxResponseContentBufferSize = 256 * 1024
         };
         using var db = folders.Open();
         using var command = db.CreateCommand();
         command.CommandText = """
-            SELECT revision, secret, enabled, allowance, requests, reset_utc, problem, resume_utc
+            SELECT revision, secret, enabled, allowance, requests, reset_utc, problem, resume_utc,
+                llm_recognition, llm_artwork, llm_effort, llm_art_problem
             FROM metadata_connections WHERE provider = 'llm'
             """;
         using var row = command.ExecuteReader();
         state = row.Read() ? new(row.GetInt64(0), row.IsDBNull(1) ? null : (byte[])row[1], row.GetBoolean(2),
             row.GetInt32(3), row.GetInt32(4), new(row.GetInt64(5), DateTimeKind.Utc),
             row.IsDBNull(6) ? null : Enum.Parse<Problem>(row.GetString(6)),
-            row.IsDBNull(7) ? null : new DateTime(row.GetInt64(7), DateTimeKind.Utc))
+            row.IsDBNull(7) ? null : new DateTime(row.GetInt64(7), DateTimeKind.Utc),
+            row.GetBoolean(8), row.GetBoolean(9), row.GetString(10), row.IsDBNull(11) ? null : Enum.Parse<Problem>(row.GetString(11)))
             : new(0, null, false, DefaultLimit, 0, DateTime.MinValue);
+        if (state.Enabled && Read(state) == null)
+            state = state with { Problem = Problem.Unreadable, Resume = null };
     }
 
     private static Settings? Read(State current)
@@ -79,14 +90,19 @@ internal sealed class LlmConnection : IDisposable
             return new(saved, current.Enabled, settings?.Protocol ?? "responses",
                 unreadable ? null : settings?.Address ?? DefaultAddress, settings?.Model ?? DefaultModel,
                 current.Limit, current.Requests, current.Reset, unreadable ? Problem.Unreadable : current.Problem,
-                current.Resume, settings?.Web ?? !saved);
+                current.Resume, settings?.Web ?? !saved, current.Recognition, current.Artwork, current.Effort, current.ArtworkProblem);
         }
     }
 
     // При смене маршрута не передаём сохранённый ключ новому получателю.
     // Сохранение не делает запросов. Включение обработки медиатеки отдельно.
-    internal string? SaveSettings(string? key, string? address, string? model, string? protocol, int limit, bool web = false)
+    internal string? SaveSettings(string? key, string? address, string? model, string? protocol, int limit, bool web = false,
+        bool recognition = true, bool artwork = false, string effort = "xhigh")
     {
+        if (effort is not ("medium" or "high" or "xhigh"))
+            return "Выберите уровень рассуждений для фонов.";
+        if (!recognition && !artwork)
+            return "Выберите хотя бы одну задачу модели. Чтобы приостановить обе, отключите подключение.";
         if (protocol is not ("responses" or "chat"))
             return "Выберите формат API.";
         if (address == null || TmdbRoutes.HttpsRoot(address) is not { } root ||
@@ -114,7 +130,8 @@ internal sealed class LlmConnection : IDisposable
                     return "Введите API-ключ без пробелов.";
                 var data = new Settings(protocol, root.AbsoluteUri, model, key, web && protocol == "responses");
                 var secret = MovieProvider.Protect(JsonSerializer.Serialize(data));
-                Write(new(current.Revision + 1, secret, false, limit, current.Requests, current.Reset));
+                Write(new(current.Revision + 1, secret, false, limit, current.Requests, current.Reset,
+                    Recognition: recognition, Artwork: artwork, Effort: effort));
             }
         }
         catch (CryptographicException) { return "Windows не удалось сохранить ключ."; }
@@ -134,6 +151,10 @@ internal sealed class LlmConnection : IDisposable
                 Revision = current.Revision + 1,
                 Enabled = enabled && !remove,
                 Secret = remove ? null : current.Secret,
+                Recognition = remove || current.Recognition,
+                Artwork = !remove && current.Artwork,
+                Effort = remove ? "xhigh" : current.Effort,
+                ArtworkProblem = null,
                 Problem = remove ? null : current.Problem,
                 Resume = remove ? null : current.Resume
             });
@@ -144,18 +165,22 @@ internal sealed class LlmConnection : IDisposable
 
     // До HTTP списываем попытку и отмечаем её на карточке. После обрыва
     // соединения или перезапуска нельзя узнать, успел ли поставщик её учесть.
-    private bool Write(State next, LlmAttempt? attempt = null, bool continuation = false)
+    private bool Write(State next, LlmAttempt? attempt = null, bool continuation = false,
+        Func<Microsoft.Data.Sqlite.SqliteCommand, bool>? markArtwork = null)
     {
         using var db = folders.Open();
         using var transaction = db.BeginTransaction();
         using var command = db.CreateCommand();
         command.Transaction = transaction;
+        if (markArtwork != null && !markArtwork(command))
+            return false;
+        command.Parameters.Clear();
         if (attempt != null)
         {
             command.CommandText = """
                 UPDATE metadata_jobs SET llm_outcome = 'Sent'
                 WHERE run_id = $run AND provider = 'tmdb' AND kind = 'Title' AND llm_outcome IS $expected
-                  AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND revision = $llm)
+                  AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'llm' AND enabled AND llm_recognition AND revision = $llm)
                   AND EXISTS (SELECT 1 FROM metadata_inputs WHERE title_id = metadata_jobs.title_id
                     AND active AND NOT dirty AND generation = $generation)
                   AND EXISTS (SELECT 1 FROM metadata_connections WHERE provider = 'tmdb' AND enabled AND revision = $tmdb)
@@ -172,10 +197,12 @@ internal sealed class LlmConnection : IDisposable
         }
         command.CommandText = """
             INSERT INTO metadata_connections(provider, revision, secret, enabled, allowance, remaining, reset_utc,
-                requests, problem, resume_utc)
-            VALUES ('llm', $revision, $secret, $enabled, $limit, 0, $reset, $requests, $problem, $resume)
+                requests, problem, resume_utc, llm_recognition, llm_artwork, llm_effort, llm_art_problem)
+            VALUES ('llm', $revision, $secret, $enabled, $limit, 0, $reset, $requests, $problem, $resume,
+                $recognition, $artwork, $effort, $artProblem)
             ON CONFLICT(provider) DO UPDATE SET revision = $revision, secret = $secret, enabled = $enabled,
-                allowance = $limit, reset_utc = $reset, requests = $requests, problem = $problem, resume_utc = $resume
+                allowance = $limit, reset_utc = $reset, requests = $requests, problem = $problem, resume_utc = $resume,
+                llm_recognition = $recognition, llm_artwork = $artwork, llm_effort = $effort, llm_art_problem = $artProblem
             """;
         command.Parameters.AddWithValue("$revision", next.Revision);
         command.Parameters.AddWithValue("$secret", (object?)next.Secret ?? DBNull.Value);
@@ -185,7 +212,16 @@ internal sealed class LlmConnection : IDisposable
         command.Parameters.AddWithValue("$reset", next.Reset.Ticks);
         command.Parameters.AddWithValue("$problem", (object?)next.Problem?.ToString() ?? DBNull.Value);
         command.Parameters.AddWithValue("$resume", (object?)next.Resume?.Ticks ?? DBNull.Value);
+        command.Parameters.AddWithValue("$recognition", next.Recognition);
+        command.Parameters.AddWithValue("$artwork", next.Artwork);
+        command.Parameters.AddWithValue("$effort", next.Effort);
+        command.Parameters.AddWithValue("$artProblem", (object?)next.ArtworkProblem?.ToString() ?? DBNull.Value);
         command.ExecuteNonQuery();
+        if (!next.Artwork && state.Artwork)
+        {
+            command.CommandText = "UPDATE artwork_jobs SET improve_stage = NULL WHERE improve_stage IS NOT NULL; DELETE FROM artwork_picks WHERE role = 'Draft'";
+            command.ExecuteNonQuery();
+        }
         transaction.Commit();
         state = next;
         return true;
@@ -232,49 +268,102 @@ internal sealed class LlmConnection : IDisposable
                 return new(Problem: Problem.Changed);
         }
 
-        LlmAnswer answer;
+        var chat = settings.Protocol == "chat";
+        var functions = attempt != null && turn + 1 < LlmProtocol.MaxTurns &&
+            current.Requests + 1 < current.Limit && session.RemainingFunctions > 0;
+        var web = attempt != null && !chat && settings.Web;
+        var result = await PostAsync(settings, session.Body(settings.Model, chat, functions, web), 45, token);
+        var answer = result.Bytes != null ? session.Receive(result.Bytes, chat, functions, web) : new(Problem: result.Error);
+        if (attempt == null && answer is { Problem: null, Action: not "unknown" })
+            answer = new(Problem: Problem.InvalidResponse);
+        return Record(current, answer.Problem, result.Retry, false) ? answer : new(Problem: Problem.Changed);
+    }
+
+    internal async Task<ArtworkAnswer> ChooseAsync(long revision, LlmArtworkProtocol protocol,
+        Func<Microsoft.Data.Sqlite.SqliteCommand, bool> mark, CancellationToken token)
+    {
+        State current;
+        Settings settings;
+        lock (gate)
+        {
+            current = state.At(Now);
+            if (current.Revision != revision || !ArtworkAvailable || Read(current) is not { } config)
+                return new(null, Problem.Changed);
+            settings = config;
+        }
+        var chat = settings.Protocol == "chat";
+        var body = protocol.Body(settings.Model, chat, current.Effort);
+        lock (gate)
+        {
+            token.ThrowIfCancellationRequested();
+            current = state.At(Now);
+            if (current.Revision != revision || !ArtworkAvailable ||
+                !Write(current with { Requests = current.Requests + 1 }, markArtwork: mark))
+                return new(null, Problem.Changed);
+        }
+        var response = await PostAsync(settings, body, 220, token);
+        var answer = response.Bytes == null ? new ArtworkAnswer(null, response.Error) : protocol.Receive(response.Bytes, chat);
+        return Record(current, answer.Problem, response.Retry, true) ? answer : new(null, Problem.Changed);
+    }
+
+    private async Task<(byte[]? Bytes, Problem? Error, DateTime? Retry)> PostAsync(Settings settings,
+        object body, int seconds, CancellationToken token)
+    {
         DateTime? retry = null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         try
         {
             var chat = settings.Protocol == "chat";
-            var functions = attempt != null && turn + 1 < LlmProtocol.MaxTurns &&
-                current.Requests + 1 < current.Limit && session.RemainingFunctions > 0;
-            var web = attempt != null && !chat && settings.Web;
             var uri = new Uri(new Uri(settings.Address), chat ? "chat/completions" : "responses");
             using var request = new HttpRequestMessage(HttpMethod.Post, uri)
             {
-                Content = JsonContent.Create(session.Body(settings.Model, chat, functions, web))
+                Content = JsonContent.Create(body)
             };
             request.Headers.Authorization = new("Bearer", settings.Key);
-            using var response = await http.SendAsync(request, token);
+            using var response = await http.SendAsync(request, timeout.Token);
             var after = response.Headers.RetryAfter;
             retry = after?.Date?.UtcDateTime ?? (after?.Delta is { } delay && delay <= TimeSpan.FromDays(7) ? Now + delay : null);
-            answer = response.StatusCode switch
+            if (response.StatusCode == HttpStatusCode.OK)
+                return (await response.Content.ReadAsByteArrayAsync(timeout.Token), null, null);
+            return (null, response.StatusCode switch
             {
-                HttpStatusCode.OK => session.Receive(await response.Content.ReadAsByteArrayAsync(token), chat, functions, web),
-                HttpStatusCode.Unauthorized => new(Problem: Problem.Key),
-                HttpStatusCode.Forbidden or HttpStatusCode.PaymentRequired => new(Problem: Problem.Forbidden),
-                HttpStatusCode.TooManyRequests => new(Problem: Problem.Rate),
-                >= HttpStatusCode.InternalServerError => new(Problem: Problem.ServiceUnavailable),
-                _ => new(Problem: Problem.InvalidRequest)
-            };
+                HttpStatusCode.Unauthorized => Problem.Key,
+                HttpStatusCode.Forbidden or HttpStatusCode.PaymentRequired => Problem.Forbidden,
+                HttpStatusCode.TooManyRequests => Problem.Rate,
+                >= HttpStatusCode.InternalServerError => Problem.ServiceUnavailable,
+                _ => Problem.InvalidRequest
+            }, retry);
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { answer = new(Problem: Problem.Timeout); }
-        catch (Exception ex) when (ex is HttpRequestException or IOException) { answer = new(Problem: Problem.Offline); }
-        if (attempt == null && answer is { Problem: null, Action: not "unknown" })
-            answer = new(Problem: Problem.InvalidResponse);
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return (null, Problem.Timeout, null); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException) { return (null, Problem.Offline, null); }
+    }
+
+    private bool Record(State current, Problem? error, DateTime? retry, bool artwork)
+    {
         lock (gate)
         {
             if (state.Revision != current.Revision)
-                return new(Problem: Problem.Changed);
-            if (answer.Problem is Problem.Rate or Problem.Offline or Problem.ServiceUnavailable or Problem.Timeout)
+                return false;
+            // Ответ соседней карточки не снимает новую паузу или отказ по ключу.
+            if (artwork && (error is null or Problem.InvalidResponse))
+                return true;
+            if (artwork && error == Problem.InvalidRequest)
+                return Write(state with { ArtworkProblem = error });
+            if (error is Problem.Rate or Problem.Offline or Problem.ServiceUnavailable or Problem.Timeout)
                 retry = retry > Now ? retry : Now.AddMinutes(15);
             else
                 retry = null;
-            if (answer.Problem != state.Problem || retry != state.Resume)
-                Write(state with { Problem = answer.Problem, Resume = retry });
+            if ((current.Problem != state.Problem || current.Resume != state.Resume) &&
+                state.Problem != null && state.Resume == null)
+                return true;
+            if (state.Resume > Now && state.Resume != current.Resume && error is not (Problem.Key or Problem.Forbidden)
+                && !(retry > state.Resume))
+                return true;
+            if (error != state.Problem || retry != state.Resume)
+                Write(state with { Problem = error, Resume = retry });
+            return true;
         }
-        return answer;
     }
 
     public void Dispose() => http.Dispose();

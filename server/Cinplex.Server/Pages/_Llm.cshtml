@@ -8,8 +8,9 @@
     var checking = Model.Checks.TryGetValue(LlmConnection.Source, out var check);
     var problem = checking ? check : llm.Problem;
     var limited = llm.Requests >= llm.Limit;
-    var status = !llm.Enabled ? "Отключено" : !tmdb.Enabled ? "Нужен TMDB" :
-        tmdb.Problem != null ? "Ожидает TMDB" : limited ? "Лимит исчерпан" :
+    var status = !llm.Enabled ? "Отключено" : !llm.Artwork && !tmdb.Enabled ? "Нужен TMDB" :
+        !llm.Artwork && tmdb.Problem != null ? "Ожидает TMDB" : limited ? "Лимит исчерпан" :
+        llm.ArtworkProblem != null ? "Оформление приостановлено" :
         llm.Problem != null ? "Приостановлено" : "Включено";
     var service = new ConnectionInfo(LlmConnection.Source, llm.Saved, llm.Enabled, llm.Limit,
         llm.Limit - llm.Requests, llm.Reset, llm.Problem, llm.Resume);
@@ -19,14 +20,22 @@
         <strong>Языковая модель</strong>
         <span class="state @(!llm.Enabled ? "" : status == "Включено" ? "ready" : "missing")">@status</span>
         <svg aria-hidden="true"><use href="#next"/></svg>
-        <span class="provider-note">Распознавание спорных фильмов и сериалов через TMDB</span>
+        <span class="provider-note">@(llm.Recognition ? llm.Artwork ? "Распознавание и оформление" : "Распознавание через TMDB" : "Фоны и логотипы")</span>
     </summary>
     <div class="provider-body">
-        <p class="llm-notice">Модель ищет в TMDB и выбирает фильм или сериал целиком, когда обычный поиск не справился.
-            Уже найденные произведения пропускаются.</p>
-        <p class="llm-notice">Сервис получит имена файлов без путей, названия из папок и контейнеров, год, длительность,
-            издание, сведения о сериях и варианты TMDB. Запросы могут быть платными.
-            Проверка подключения использует вымышленный пример без поиска.</p>
+        <p class="llm-notice">При спорном распознавании сервис получит имена файлов без путей, названия из папок
+            и контейнеров, год, длительность, издание, сведения о сериях и варианты TMDB. Для распознавания нужен TMDB.</p>
+        <p class="llm-notice">Для оформления сервис получит название, год, тип и превью изображений поставщиков.
+            Нужна поддержка изображений. Для ранее добавленных карточек используйте «Обновить названия и постеры».
+            Запросы могут быть платными. Проверка подключения использует вымышленный пример без изображений.</p>
+        @if (llm.Enabled && llm.ArtworkProblem != null)
+        {
+            <p class="missing">Модель отклонила запрос оформления. Проверьте поддержку изображений и уровня рассуждений.</p>
+        }
+        @if (llm.Enabled && llm.Artwork && llm.Recognition && (!tmdb.Enabled || tmdb.Problem != null))
+        {
+            <p class="missing">Распознавание ожидает TMDB.</p>
+        }
         @if (llm.Saved)
         {
             <p class="quota">Запросов за 24 часа · @llm.Requests из @llm.Limit
@@ -66,8 +75,9 @@
             }
             else if (updated)
             {
-                <p class="ready">@(llm.Enabled ? "Распознавание включено." : llm.Saved ?
-                    "Настройки сохранены. Распознавание выключено." : "Ключ и настройки удалены.")</p>
+                <p class="ready">@(llm.Enabled ? llm.Artwork ? llm.Recognition ? "Распознавание и оформление включены." :
+                    "Оформление включено." : "Распознавание включено." : llm.Saved ?
+                    "Настройки сохранены. Распознавание выключено. Оформление выключено." : "Ключ и настройки удалены.")</p>
             }
         </div>
     </div>

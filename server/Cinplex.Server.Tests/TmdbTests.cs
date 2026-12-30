@@ -481,7 +481,10 @@ public sealed partial class TmdbTests
             Assert.DoesNotContain("Адрес сохранён", WebUtility.HtmlDecode(html));
             Assert.AreEqual(2, Regex.Matches(html, """<input type="url"[^>]+id="tmdb-(?:address|images)"[^>]*>""").Count);
             Assert.DoesNotContain("saveApi", html);
-            Assert.DoesNotContain("type=\"checkbox\"", html);
+            // Переключатели задач модели не относятся к сохранению адресов TMDB.
+            var tmdbForm = Regex.Match(html, """id="provider-tmdb".*?</details>""", RegexOptions.Singleline);
+            Assert.IsTrue(tmdbForm.Success);
+            Assert.DoesNotContain("type=\"checkbox\"", tmdbForm.Value);
             Assert.IsTrue((await client.GetStringAsync("/tmdb.svg")).StartsWith("<svg"));
             var token = Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""").Groups[1].Value;
             async Task<string> Post(string action, string? url = null, string? images = null, string? key = null)

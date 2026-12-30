@@ -69,6 +69,10 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
         Task<MetadataResult>? response = null;
         Task<Problem?>? quota = null;
         var artwork = movies == null || !loadArtwork ? null : new ArtworkWorker(folders, movies, changed);
+        var improvements = artwork == null ? null :
+            new ArtworkSelectionWorker(folders, movies!, artwork, changed, () => Notify(null));
+        if (improvements != null)
+            stores[0].Store.RecoverSelection();
 
         try
         {
@@ -171,12 +175,15 @@ internal sealed class MetadataQueue(FolderStore folders, Action changed, IMetada
                     }
                 }
                 artwork?.Tick(now, Interlocked.Read(ref opened), token);
+                improvements?.Tick(now, Interlocked.Read(ref opened), token);
                 await WaitAsync(response, token);
             }
         }
         finally
         {
             cancellation?.Cancel();
+            if (improvements != null)
+                await improvements.StopAsync();
             if (artwork != null)
                 await artwork.StopAsync();
             cancellation?.Dispose();

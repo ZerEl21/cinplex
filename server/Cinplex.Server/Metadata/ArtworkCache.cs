@@ -66,7 +66,7 @@ internal sealed class ArtworkCache(string dataDirectory)
         }
     }
 
-    private static byte[]? WithoutText(byte[] data)
+    internal static byte[]? WithoutText(byte[] data)
     {
         if (!data.AsSpan(1).StartsWith("PNG\r\n\x1a\n"u8))
             return null;
@@ -173,14 +173,21 @@ internal sealed class ArtworkCache(string dataDirectory)
         }
     }
 
-    // Вызывается единственным обработчиком графики между заданиями.
+    // Удаление не должно попасть между записью файла победителя и публикацией в SQLite.
+    internal readonly object Publication = new();
     internal void Prune(FolderStore folders)
+    {
+        lock (Publication)
+            PruneUnused(folders);
+    }
+
+    private void PruneUnused(FolderStore folders)
     {
         var keep = new HashSet<string>();
         using (var db = folders.Open())
         using (var command = db.CreateCommand())
         {
-            command.CommandText = "SELECT DISTINCT file_key FROM artwork_files";
+            command.CommandText = "SELECT file_key FROM artwork_files UNION SELECT file_key FROM artwork_picks";
             using var rows = command.ExecuteReader();
             while (rows.Read())
                 keep.Add(rows.GetString(0));
@@ -213,6 +220,7 @@ internal sealed class ArtworkCache(string dataDirectory)
             UPDATE artwork_jobs SET next_utc = 0, revision = revision + 1
             WHERE (title_id, season) IN (SELECT title_id, season FROM artwork_files WHERE file_key = $key);
             DELETE FROM artwork_files WHERE file_key = $key;
+            DELETE FROM artwork_picks WHERE file_key = $key;
             """;
         command.Parameters.AddWithValue("$key", key);
         command.ExecuteNonQuery();

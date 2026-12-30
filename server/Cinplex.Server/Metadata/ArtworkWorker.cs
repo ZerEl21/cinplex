@@ -57,6 +57,7 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
         var fresh = job.Choices.Where(c => c.Refresh > DateTime.UtcNow &&
             (job.ManualUtc == null || c.Fetched >= job.ManualUtc)).ToList();
         var backdrops = new List<ArtworkGallery>();
+        var refreshed = new List<ArtworkGallery>();
         var posterPending = job.ManualUtc == null && job.RecheckSeriesPoster;
         var recheckPoster = posterPending && job.Settings.ContainsKey(TmdbLookup.Source);
         try
@@ -70,11 +71,12 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                 var cached = job.Galleries.FirstOrDefault(g => g.Provider == client.Name);
                 // При ручной проверке fresh уже исключает файлы прошлого прохода.
                 // Резервный API нужен только для недостающей или лучшей картинки.
-                if (cached == null && job.Season < 0 &&
+                var renew = job.DuePicks.Any(p => p.Provider == client.Name);
+                if (!renew && cached == null && job.Season < 0 &&
                     !NeedsAnotherSource(client, fresh, job.Links[0].Kind == "Movie"))
                     continue;
                 var refreshGallery = job.ManualUtc == null && job.Season < 0 && client == movies.Tmdb &&
-                    (recheckPoster || job.Choices.Any(c => c.Provider == client.Name && c.Refresh <= DateTime.UtcNow) ||
+                    (renew || recheckPoster || job.Choices.Any(c => c.Provider == client.Name && c.Refresh <= DateTime.UtcNow) ||
                      cached?.Candidates.Any(c => c.Primary == null) == true);
                 var gallery = refreshGallery ? null : cached;
                 if (gallery == null)
@@ -117,6 +119,8 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                 if (client != movies.Tmdb)
                     kp ??= new(MovieLookup.KpId, gallery.Id);
                 next = Earlier(next, gallery.Until);
+                if (renew)
+                    refreshed.Add(gallery);
                 if (client != movies.Backup && gallery.Candidates.Any(c => c.Role == ArtworkRole.Backdrop))
                     backdrops.Add(gallery);
                 foreach (var group in gallery.Candidates.Where(c => c.Role != ArtworkRole.Backdrop)
@@ -149,6 +153,20 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
                 var candidates = gallery.Candidates.Where(c => c.Role == ArtworkRole.Backdrop &&
                     (c.Width == 0 || c.Height == 0 || c.Estimate > 0));
                 if (!await ApplyAsync(gallery, candidates, previous))
+                    return;
+            }
+
+            // Обновление срока по тому же оригиналу не требует платного выбора.
+            foreach (var pick in job.DuePicks)
+            {
+                var gallery = refreshed.FirstOrDefault(g => g.Provider == pick.Provider && g.Id == pick.External);
+                var candidate = gallery?.Candidates.FirstOrDefault(c => c.Role.ToString() == pick.Role &&
+                    ArtworkLinks.Versions(c.Url, c.Role).Any(u => ArtworkChoice.HashUrl(u) == pick.Hash));
+                if (gallery == null || candidate == null)
+                    continue;
+                var file = await ArtworkCandidates.ObtainAsync(new(gallery, candidate), job with { Choices = fresh },
+                    folders.Artwork, movies, token, () => failed = true);
+                if (file != null && !store.RenewPick(job, pick, file))
                     return;
             }
         }
@@ -289,7 +307,7 @@ internal sealed class ArtworkWorker(FolderStore folders, MovieConnections movies
         client == movies.Tmdb ? candidate.Estimate > previous.Score :
         candidate.Role == ArtworkRole.Logo && client == movies.Backup && previous.Language == "en";
 
-    private async Task<MetadataResult> FetchGallery(ArtworkJob job, MovieProvider client, long revision,
+    internal async Task<MetadataResult> FetchGallery(ArtworkJob job, MovieProvider client, long revision,
         ExternalId? kp, CancellationToken token)
     {
         var tm = client == movies.Tmdb;

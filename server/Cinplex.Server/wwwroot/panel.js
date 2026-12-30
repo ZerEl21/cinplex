@@ -183,7 +183,8 @@ function setupProvider(provider) {
             reset.hidden = input.value === reset.dataset.default;
         }
         const dirty = [...form.querySelectorAll("input:not([type=hidden])")]
-            .some(input => !input.readOnly && input.value !== input.defaultValue) ||
+            .some(input => input.type === "checkbox" ? input.checked !== input.defaultChecked :
+                !input.readOnly && input.value !== input.defaultValue) ||
             [...form.querySelectorAll("select")].some(select => !select.selectedOptions[0]?.defaultSelected);
         form.querySelector('[value="save"]').disabled = !dirty;
         if (check) check.disabled = dirty;

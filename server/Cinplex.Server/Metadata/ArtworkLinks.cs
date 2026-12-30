@@ -104,7 +104,7 @@ internal static class ArtworkLinks
     }
 
     internal static ArtworkCandidate[] Gallery(JsonElement images, string? original, bool season = false,
-        string? primaryPoster = null, string? primaryBackdrop = null)
+        string? primaryPoster = null, string? primaryBackdrop = null, bool extended = false)
     {
         var result = new List<ArtworkCandidate>();
         Add("posters", season ? ArtworkRole.Season : ArtworkRole.Poster);
@@ -148,7 +148,7 @@ internal static class ArtworkLinks
                 options.Add(new(ArtworkRole.Backdrop, primary) { Primary = true });
             result.AddRange(options.OrderByDescending(c => c.Role == ArtworkRole.Backdrop && c.Primary == true)
                 .ThenByDescending(c => c.Estimate).ThenBy(c => c.Url, StringComparer.Ordinal)
-                .DistinctBy(c => c.Url).Take(3));
+                .DistinctBy(c => c.Url).Take(extended && (role is ArtworkRole.Logo or ArtworkRole.Backdrop) ? 512 : 3));
         }
     }
 }
